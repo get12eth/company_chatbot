@@ -1,0 +1,81 @@
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.auth import (
+    AuthContext,
+    check_credentials,
+    create_access_token,
+    get_context,
+    hash_password,
+    throttle,
+)
+from app.db import Business, User, get_db
+from app.schemas import AuthResponse, LoginRequest, NewAccount, PublicBusiness, SessionOut, UserOut
+
+router = APIRouter(prefix="/api", tags=["chat page"])
+
+_PUBLIC_FIELDS = set(PublicBusiness.model_fields)
+
+
+def _business_by_slug(db: Session, slug: str) -> Business:
+    business = db.scalar(select(Business).where(Business.slug == slug))
+    if business is None:
+        raise HTTPException(status_code=404, detail="This assistant does not exist.")
+    return business
+
+
+def _response(user: User) -> AuthResponse:
+    return AuthResponse(access_token=create_access_token(user.id), user=UserOut.model_validate(user))
+
+
+@router.get("/public/{slug}", response_model=PublicBusiness)
+def public_info(slug: str, db: Session = Depends(get_db)):
+    """Branding for the sign-in screen of the shared chat page. No account needed."""
+    return PublicBusiness.model_validate(_business_by_slug(db, slug))
+
+
+@router.post("/public/{slug}/login", response_model=AuthResponse)
+def public_login(slug: str, body: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    business = _business_by_slug(db, slug)
+    key = throttle.key(request, slug, body.username)
+    throttle.check(key)
+    user = db.scalar(
+        select(User).where(User.business_id == business.id, User.username == body.username)
+    )
+    if not check_credentials(user, body.password):
+        throttle.fail(key)
+        raise HTTPException(status_code=401, detail="Incorrect username or password.")
+    throttle.clear(key)
+    return _response(user)
+
+
+@router.post("/public/{slug}/register", response_model=AuthResponse, status_code=201)
+def public_register(slug: str, body: NewAccount, db: Session = Depends(get_db)):
+    """Self sign-up for chat users. Only works when the document manager turned it on."""
+    business = _business_by_slug(db, slug)
+    if not business.allow_signup:
+        raise HTTPException(status_code=403, detail="Sign-up is closed. Ask the document manager for an account.")
+    user = User(
+        business_id=business.id,
+        username=body.username,
+        role="member",
+        password_hash=hash_password(body.password),
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That username is taken.") from None
+    return _response(user)
+
+
+@router.get("/session", response_model=SessionOut)
+def session(ctx: AuthContext = Depends(get_context)):
+    """Who the token belongs to, plus the branding of their assistant. Works for any role."""
+    return SessionOut(
+        user=ctx.user,
+        business=PublicBusiness(**ctx.business.model_dump(include=_PUBLIC_FIELDS)),
+    )

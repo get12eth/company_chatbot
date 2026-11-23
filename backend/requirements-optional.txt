@@ -1,0 +1,8 @@
+# Install only what you use.
+
+# LLM_PROVIDER=openai or EMBEDDING_PROVIDER=openai (LM Studio, vLLM, llama.cpp server, hosted APIs)
+langchain-openai>=0.2
+
+# EMBEDDING_PROVIDER=huggingface (runs sentence-transformers locally on CPU; pulls in PyTorch, ~2 GB)
+# langchain-huggingface>=0.1
+# sentence-transformers>=3.0

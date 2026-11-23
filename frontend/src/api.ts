@@ -1,0 +1,173 @@
+import type {
+  AuthResponse,
+  Business,
+  BusinessSettings,
+  ChatMessage,
+  Conversation,
+  ConversationSummary,
+  DocInfo,
+  PublicBusiness,
+  SessionInfo,
+  Source,
+  UploadResult,
+  User,
+} from "./types";
+
+const BASE = import.meta.env.VITE_API_URL ?? "/api";
+
+// The dashboard and each shared chat page keep their own token, so signing in
+// as a chat user never touches the document manager's session.
+let tokenKey = "rag_token_manager";
+export function setTokenScope(scope: string) {
+  tokenKey = `rag_token_${scope}`;
+}
+export const tokenStore = {
+  get: () => localStorage.getItem(tokenKey),
+  set: (t: string) => localStorage.setItem(tokenKey, t),
+  clear: () => localStorage.removeItem(tokenKey),
+};
+
+let onUnauthorized: (() => void) | null = null;
+/** The active screen registers a callback so an expired token returns to its sign-in form. */
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+function authHeaders(): Record<string, string> {
+  const token = tokenStore.get();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+async function errorMessage(res: Response): Promise<string> {
+  try {
+    const body = await res.json();
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) return body.detail.map((d: { msg: string }) => d.msg.replace(/^Value error, /, "")).join("; ");
+  } catch {
+    /* fall through */
+  }
+  return `Request failed (${res.status})`;
+}
+
+async function request<T>(path: string, init: RequestInit = {}, anonymous = false): Promise<T> {
+  const hadToken = !anonymous && tokenStore.get() !== null;
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: { ...(anonymous ? {} : authHeaders()), ...(init.headers as Record<string, string> | undefined) },
+  });
+  if (res.status === 401 && hadToken) {
+    tokenStore.clear();
+    onUnauthorized?.();
+  }
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  // Document manager account
+  register: (username: string, password: string, business_name: string) =>
+    request<AuthResponse>("/auth/register", json("POST", { username, password, business_name }), true),
+  login: (username: string, password: string) =>
+    request<AuthResponse>("/auth/login", json("POST", { username, password }), true),
+  me: () => request<User>("/auth/me"),
+  deleteBusiness: () => request<void>("/auth/me", { method: "DELETE" }),
+
+  // Assistant settings (manager)
+  getBusiness: () => request<Business>("/business"),
+  updateBusiness: (data: BusinessSettings) => request<Business>("/business", json("PUT", data)),
+
+  // People who may use the chat (manager)
+  listMembers: () => request<User[]>("/members"),
+  createMember: (username: string, password: string) =>
+    request<User>("/members", json("POST", { username, password })),
+  resetMemberPassword: (id: string, password: string) =>
+    request<void>(`/members/${id}/password`, json("PUT", { password })),
+  deleteMember: (id: string) => request<void>(`/members/${id}`, { method: "DELETE" }),
+
+  // Shared chat page
+  publicInfo: (slug: string) => request<PublicBusiness>(`/public/${slug}`, {}, true),
+  publicLogin: (slug: string, username: string, password: string) =>
+    request<AuthResponse>(`/public/${slug}/login`, json("POST", { username, password }), true),
+  publicRegister: (slug: string, username: string, password: string) =>
+    request<AuthResponse>(`/public/${slug}/register`, json("POST", { username, password }), true),
+  session: () => request<SessionInfo>("/session"),
+  listConversations: () => request<ConversationSummary[]>("/conversations"),
+  getConversation: (id: string) => request<Conversation>(`/conversations/${id}`),
+  createConversation: (title: string) =>
+    request<ConversationSummary>("/conversations", json("POST", { title })),
+  deleteConversation: (id: string) =>
+    request<void>(`/conversations/${id}`, { method: "DELETE" }),
+
+  // Documents (manager only)
+  listDocuments: () => request<DocInfo[]>("/documents"),
+  uploadDocuments: (files: File[]) => {
+    const form = new FormData();
+    files.forEach((f) => form.append("files", f));
+    return request<UploadResult>("/documents", { method: "POST", body: form });
+  },
+  deleteDocument: (docId: string) => request<void>(`/documents/${docId}`, { method: "DELETE" }),
+};
+
+export interface ChatHandlers {
+  onSources: (sources: Source[]) => void;
+  onToken: (token: string) => void;
+  onError: (message: string) => void;
+}
+
+type StreamEvent =
+  | { type: "sources"; sources: Source[] }
+  | { type: "token"; content: string }
+  | { type: "error"; message: string }
+  | { type: "done" };
+
+/** POSTs the question and reads the NDJSON stream line by line. */
+export async function streamChat(
+  message: string,
+  history: ChatMessage[],
+  handlers: ChatHandlers,
+  signal?: AbortSignal,
+  conversationId?: string,
+): Promise<void> {
+  const init = json("POST", { message, history, conversation_id: conversationId });
+  const res = await fetch(`${BASE}/chat`, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string>), ...authHeaders() },
+    signal,
+  });
+  if (res.status === 401) {
+    tokenStore.clear();
+    onUnauthorized?.();
+  }
+  if (!res.ok || !res.body) {
+    handlers.onError(await errorMessage(res));
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const dispatch = (line: string) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line) as StreamEvent;
+    if (event.type === "sources") handlers.onSources(event.sources);
+    else if (event.type === "token") handlers.onToken(event.content);
+    else if (event.type === "error") handlers.onError(event.message);
+  };
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    lines.forEach(dispatch);
+  }
+  dispatch(buffer);
+}

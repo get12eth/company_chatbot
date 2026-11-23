@@ -1,0 +1,146 @@
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.auth import AuthContext, get_context
+from app.db import Conversation, get_db, session_scope
+from app.schemas import (
+    ChatRequest,
+    ConversationCreate,
+    ConversationOut,
+    ConversationSummary,
+)
+from app.services.rag import stream_rag
+
+router = APIRouter(prefix="/api", tags=["chat"])
+
+
+def _owned_conversation(db: Session, ctx: AuthContext, conversation_id: str) -> Conversation:
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.business_id == ctx.business.id,
+            Conversation.user_id == ctx.user.id,
+        )
+    )
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return conversation
+
+
+@router.get("/conversations", response_model=list[ConversationSummary])
+def list_conversations(ctx: AuthContext = Depends(get_context), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(Conversation)
+        .where(
+            Conversation.business_id == ctx.business.id,
+            Conversation.user_id == ctx.user.id,
+        )
+        .order_by(Conversation.updated_at.desc())
+    )
+    return list(rows)
+
+
+@router.post("/conversations", response_model=ConversationSummary, status_code=201)
+def create_conversation(
+    body: ConversationCreate,
+    ctx: AuthContext = Depends(get_context),
+    db: Session = Depends(get_db),
+):
+    conversation = Conversation(
+        business_id=ctx.business.id,
+        user_id=ctx.user.id,
+        title=body.title.strip()[:160] or "New chat",
+    )
+    db.add(conversation)
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
+@router.get("/conversations/{conversation_id}", response_model=ConversationOut)
+def get_conversation(
+    conversation_id: str,
+    ctx: AuthContext = Depends(get_context),
+    db: Session = Depends(get_db),
+):
+    return _owned_conversation(db, ctx, conversation_id)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(
+    conversation_id: str,
+    ctx: AuthContext = Depends(get_context),
+    db: Session = Depends(get_db),
+):
+    db.delete(_owned_conversation(db, ctx, conversation_id))
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/chat")
+async def chat(
+    body: ChatRequest,
+    ctx: AuthContext = Depends(get_context),
+    db: Session = Depends(get_db),
+):
+    """Open to every signed-in person of the business: members and the manager."""
+    if body.conversation_id:
+        conversation = _owned_conversation(db, ctx, body.conversation_id)
+        history = [message.model_dump(exclude_none=True) for message in body.history]
+        conversation.messages = [*history, {"role": "user", "content": body.message}]
+        if not body.history:
+            conversation.title = body.message[:160]
+        db.commit()
+
+    async def event_stream():
+        answer = ""
+        sources = []
+        failed = False
+        try:
+            async for event in stream_rag(ctx.business, body.message, body.history):
+                if event["type"] == "token":
+                    answer += event["content"]
+                elif event["type"] == "sources":
+                    sources = event["sources"]
+                elif event["type"] == "error":
+                    failed = True
+                yield json.dumps(event) + "\n"
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc) or exc.__class__.__name__
+            answer = "Sorry, I couldn't answer that just now. Please try again in a moment."
+            failed = True
+            yield json.dumps({"type": "error", "message": msg}) + "\n"
+        finally:
+            if body.conversation_id:
+                with session_scope() as history_db:
+                    saved = history_db.scalar(
+                        select(Conversation).where(
+                            Conversation.id == body.conversation_id,
+                            Conversation.business_id == ctx.business.id,
+                            Conversation.user_id == ctx.user.id,
+                        )
+                    )
+                    if saved is not None:
+                        saved.messages = [
+                            *saved.messages,
+                            {
+                                "role": "assistant",
+                                "content": answer
+                                if not failed
+                                else "Sorry, I couldn't answer that just now. Please try again in a moment.",
+                                "sources": sources,
+                                "error": failed,
+                            },
+                        ]
+                        history_db.commit()
+
+    # NDJSON: one JSON event per line, easy to parse with fetch + ReadableStream.
+    return StreamingResponse(
+        event_stream(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
