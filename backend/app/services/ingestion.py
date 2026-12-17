@@ -1,8 +1,10 @@
 from datetime import datetime, timezone
+import logging
 from pathlib import Path
 
 from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader, TextLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
+from langchain_core.documents import Document
+from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from sqlalchemy import delete, func, select
 
 from app.config import get_settings
@@ -11,32 +13,115 @@ from app.schemas import DocumentInfo
 from app.services.llm import get_embeddings
 from app.services.vectorstore import check_dimension
 
+log = logging.getLogger("uvicorn.error")
+
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
 BATCH_SIZE = 32
+_MD_HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3"), ("####", "h4")]
 
 
-def _load(path: Path):
+def _load_pdf(path: Path) -> list[Document]:
+    try:
+        import pymupdf4llm
+
+        page_chunks = pymupdf4llm.to_markdown(str(path), page_chunks=True)
+        docs: list[Document] = []
+        for idx, item in enumerate(page_chunks, start=1):
+            text = (item.get("text") or "").strip()
+            if not text:
+                continue
+            meta = item.get("metadata") or {}
+            page_num = meta.get("page_number") or meta.get("page") or idx
+            docs.append(
+                Document(
+                    page_content=text,
+                    metadata={"page": int(page_num), "is_markdown": True},
+                )
+            )
+        if docs:
+            return docs
+    except Exception as exc:  # noqa: BLE001 - fall back to PyPDFLoader if pymupdf4llm fails
+        log.warning("pymupdf4llm failed for %s (%s); falling back to PyPDFLoader", path.name, exc)
+
+    pages = PyPDFLoader(str(path)).load()
+    for p in pages:
+        if p.metadata.get("page") is not None:
+            p.metadata["page"] = int(p.metadata["page"]) + 1  # normalize to 1-based
+    return pages
+
+
+def _load(path: Path) -> list[Document]:
     ext = path.suffix.lower()
     if ext == ".pdf":
-        return PyPDFLoader(str(path)).load()
+        return _load_pdf(path)
     if ext == ".docx":
         return Docx2txtLoader(str(path)).load()
-    return TextLoader(str(path), encoding="utf-8").load()
+    docs = TextLoader(str(path), encoding="utf-8").load()
+    if ext == ".md":
+        for d in docs:
+            d.metadata["is_markdown"] = True
+    return docs
+
+
+def _split_documents(pages: list[Document], chunk_size: int, chunk_overlap: int) -> list[Document]:
+    md_splitter = MarkdownHeaderTextSplitter(
+        headers_to_split_on=_MD_HEADERS,
+        strip_headers=True,
+    )
+    char_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
+
+    pre_chunks: list[Document] = []
+    for doc in pages:
+        if doc.metadata.get("is_markdown"):
+            sections = md_splitter.split_text(doc.page_content)
+            for sec in sections:
+                heading_parts = [
+                    sec.metadata[k].strip()
+                    for _, k in _MD_HEADERS
+                    if sec.metadata.get(k) and sec.metadata[k].strip()
+                ]
+                merged_meta = dict(doc.metadata)
+                if heading_parts:
+                    merged_meta["section"] = " > ".join(heading_parts)
+                pre_chunks.append(Document(page_content=sec.page_content, metadata=merged_meta))
+        else:
+            pre_chunks.append(doc)
+
+    return char_splitter.split_documents(pre_chunks)
+
+
+def _with_context_header(filename: str, section: str | None, text: str) -> str:
+    header_lines = [f"Document: {filename}"]
+    if section:
+        header_lines.append(f"Section: {section}")
+    return "\n".join(header_lines) + "\n\n" + text
 
 
 def ingest_file(business_id: str, path: Path, doc_id: str, filename: str) -> DocumentInfo:
-    """Load -> split -> embed -> store, all or nothing. Blocking; call it from a worker thread."""
+    """Load -> split -> prepend contextual headers -> embed -> store, all or nothing.
+    Blocking; call it from a worker thread."""
     s = get_settings()
     pages = _load(path)
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=s.chunk_size, chunk_overlap=s.chunk_overlap
-    )
     # PostgreSQL text cannot hold NUL bytes, which some PDF extractors emit.
-    chunks = [c for c in splitter.split_documents(pages) if c.page_content.replace("\x00", "").strip()]
+    chunks = [
+        c
+        for c in _split_documents(pages, s.chunk_size, s.chunk_overlap)
+        if c.page_content.replace("\x00", "").strip()
+    ]
     if not chunks:
         raise ValueError("No extractable text found (scanned PDFs need OCR first).")
 
-    texts = [c.page_content.replace("\x00", "") for c in chunks]
+    texts = [
+        _with_context_header(
+            filename,
+            c.metadata.get("section"),
+            c.page_content.replace("\x00", "").strip(),
+        )
+        for c in chunks
+    ]
     embeddings = get_embeddings()
     vectors: list[list[float]] = []
     for start in range(0, len(texts), BATCH_SIZE):
@@ -52,7 +137,7 @@ def ingest_file(business_id: str, path: Path, doc_id: str, filename: str) -> Doc
                 business_id=business_id,
                 doc_id=doc_id,
                 filename=filename[:255],
-                page=int(page) + 1 if page is not None else None,  # 1-based for humans
+                page=int(page) if page is not None else None,
                 chunk_index=i,
                 content=text,
                 embedding=vector,

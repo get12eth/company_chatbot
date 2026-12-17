@@ -28,6 +28,8 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
             model=s.llm_model,
             base_url=s.llm_base_url or s.ollama_base_url,
             temperature=temperature,
+            num_ctx=s.ollama_num_ctx,
+            keep_alive=s.ollama_keep_alive,
         )
     if s.llm_provider == "openai":
         ChatOpenAI = _require("langchain_openai", "langchain-openai").ChatOpenAI

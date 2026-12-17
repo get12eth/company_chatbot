@@ -22,7 +22,8 @@ IDENTITY = {"who are you", "what are you", "what is your name", "what can you do
 
 
 
-# Step A: turn a follow-up ("What does it connect?") into a standalone question.
+#Step A: turn a follow-up ("What does it connect?") into a standalone question.
+
 contextualize_prompt = ChatPromptTemplate.from_messages(
     [
         (
@@ -46,8 +47,13 @@ qa_prompt = ChatPromptTemplate.from_messages(
             "Tone: {tone}.\n"
             "{language_rule}\n"
             "{instructions}\n\n"
-            "Answer the question using only the context below. If the context does not "
-            "contain the answer, say you don't know. Never invent facts.\n\n"
+            "Answer the question using only the context below. Each excerpt is labeled with "
+            "its source document (and page number when available). If the complete answer is "
+            "spread across multiple documents, synthesize the relevant facts from all of them "
+            "into a single coherent answer. Cite each source document (and page, if shown) "
+            "when stating facts, and clearly distinguish between different documents if they "
+            "cover different topics or contain conflicting information. "
+            "If the context does not contain the answer, say you don't know. Never invent facts.\n\n"
             "Context:\n{context}",
         ),
         MessagesPlaceholder("chat_history"),
@@ -72,7 +78,9 @@ def small_talk_reply(message: str, business: BusinessOut) -> str | None:
         return "You're welcome! Is there anything else I can help with?"
     if text in IDENTITY:
         return (f"I'm {business.bot_name}, the assistant for {business.name}. "
-                "Ask me anything about our documents.")
+                f"I can answer questions, explain topics, and summarize information from {business.name}'s documents. "
+                "You can ask follow-up questions, and I can show relevant sources when source display is enabled. "
+                "I can't access information beyond this conversation and those documents.")
     # Only when every word is greeting vocabulary, so "hey, what is the leave policy?" still searches.
     if all(w in GREETING_VOCAB or w in business.bot_name.lower().split() for w in words):
         return business.welcome_message or f"Hello! I'm {business.bot_name}. How can I help?"
@@ -88,7 +96,13 @@ def _to_messages(history: list[HistoryMessage]) -> list[BaseMessage]:
 
 
 def _format_docs(docs) -> str:
-    return "\n\n".join(d.page_content for d in docs)
+    formatted = []
+    for i, d in enumerate(docs, start=1):
+        filename = d.metadata.get("filename", "unknown")
+        page = d.metadata.get("page")
+        header = f"[{i}] Source: {filename}" + (f", page {page}" if page is not None else "")
+        formatted.append(f"{header}\n{d.page_content}")
+    return "\n\n".join(formatted)
 
 
 def _source(doc) -> dict[str, Any]:
@@ -121,7 +135,7 @@ async def stream_rag(
         )
         question = rewritten.strip() or message
 
-    # Embedding the question and the pgvector query are blocking calls, so run them off the event loop.
+    #Embedding the question and the pgvector query are blocking calls, so run them off the event loop.
     docs = await asyncio.to_thread(search_chunks, business.id, question, business.top_k)
 
     sources = [_source(d) for d in docs] if business.show_sources else []

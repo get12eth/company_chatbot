@@ -99,6 +99,10 @@ Dashboard routes need a document manager token. `/api/chat` and `/api/session` a
 | POST | `/api/public/{slug}/login`, `/register` | public | chat user sign-in / self sign-up (when allowed) |
 | GET | `/api/session` | any user | who am I, plus branding |
 | POST | `/api/chat` | any user | body `{message, history}`; NDJSON stream of `sources`, `token`, `done`, `error` |
+| GET | `/api/health` | public | process liveness and configured model information |
+| GET | `/api/ready` | public | database connectivity and model configuration readiness (503 when not ready) |
+
+`/api/ready` checks the database with a lightweight query and verifies that model settings are present. It does not contact model servers; a `configured` model can still be offline.
 
 ## Layout
 

@@ -5,6 +5,7 @@ from typing import Iterator
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -17,7 +18,7 @@ from sqlalchemy import (
     text,
 )
 from pgvector.sqlalchemy import Vector
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 
 from app.config import get_settings
@@ -108,12 +109,13 @@ class Conversation(Base):
 
 
 class Chunk(Base):
-    """One searchable passage of an uploaded document, with its embedding (pgvector).
-
-    Deleting a business cascades to its chunks. Search is an exact cosine scan within one
-    business, which is fast at company-document scale and never misses a result."""
+    """One searchable passage of an uploaded document, with its embedding (pgvector)
+    and generated full-text search vector (tsvector) for hybrid search."""
 
     __tablename__ = "chunks"
+    __table_args__ = (
+        Index("ix_chunks_content_tsv", "content_tsv", postgresql_using="gin"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     business_id: Mapped[str] = mapped_column(
@@ -124,6 +126,10 @@ class Chunk(Base):
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     chunk_index: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
+    content_tsv: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('simple', coalesce(content, ''))", persisted=True),
+    )
     embedding: Mapped[list[float]] = mapped_column(Vector(get_settings().embedding_dim))
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -141,6 +147,20 @@ def init_db() -> None:
         # Needs the pgvector extension (the docker-compose image includes it).
         conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(_engine)
+    # Upgrade existing chunks tables that predate hybrid search.
+    with _engine.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS content_tsv tsvector "
+                "GENERATED ALWAYS AS (to_tsvector('simple', coalesce(content, ''))) STORED"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_chunks_content_tsv "
+                "ON chunks USING gin (content_tsv)"
+            )
+        )
 
 
 def session_scope() -> Session:

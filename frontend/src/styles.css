@@ -230,6 +230,7 @@ button.chip:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent
 .message-action { display: inline-flex; align-items: center; gap: 5px; padding: 4px 6px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-soft); font-size: 12px; cursor: pointer; }
 .message-action:hover:not(:disabled) { background: #eef1f2; color: var(--ink); }
 .message-action:disabled { opacity: 0.45; cursor: not-allowed; }
+.assistant-message-actions { justify-content: flex-start; }
 .message-action-primary { padding: 5px 11px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .message-action-primary:hover:not(:disabled) { background: var(--accent-strong); color: var(--on-accent); }
 .message-action svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
@@ -263,7 +264,9 @@ button.chip:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent
   min-width: 0;
   min-height: 44px;
   max-height: 180px;
-  resize: vertical;
+  height: auto;
+  resize: none;
+  overflow-y: auto;
   border: 0;
   outline: 0;
   background: transparent;

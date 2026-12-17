@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_JWT_SECRET = "change-me"
+DEFAULT_JWT_SECRET = "Bantie@4163"
 
 
 class Settings(BaseSettings):
@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None  # ollama: defaults to OLLAMA_BASE_URL
     llm_api_key: str | None = None  # openai: not needed for most local servers
 
-    # Embedding model. "huggingface" runs sentence-transformers on this machine
+    #Embedding model. "huggingface" runs sentence-transformers on this machine
     # (`pip install langchain-huggingface sentence-transformers`).
     embedding_provider: Literal["ollama", "huggingface", "openai"] = "ollama"
     embedding_model: str = "nomic-embed-text"
@@ -27,16 +27,25 @@ class Settings(BaseSettings):
     embedding_api_key: str | None = None
 
     ollama_base_url: str = "http://localhost:11434"
+    ollama_num_ctx: int = 8192
+    ollama_keep_alive: str = "15m"
     embedding_dim: int = 768
     # None = automatic: nomic-embed-text gets its documented task prefixes. "" turns prefixes off.
     embedding_query_prefix: str | None = None
     embedding_document_prefix: str | None = None
-    min_similarity: float = 0.0
+    min_similarity: float = 0.4
+
+    # Cross-encoder reranker (retrieve more candidates, keep best top_k).
+    # "flashrank" runs a fast ONNX cross-encoder on CPU; "none" disables reranking.
+    reranker_provider: Literal["none", "flashrank"] = "flashrank"
+    reranker_model: str = "ms-marco-MiniLM-L-12-v2"
+    reranker_candidates: int = 20
+    reranker_min_score: float = 0.0
 
     data_dir: Path = Path("./data")
-    chunk_size: int = 1000
-    chunk_overlap: int = 150
-    max_history_messages: int = 8
+    chunk_size: int = 600
+    chunk_overlap: int = 100
+    max_history_messages: int = 12
     max_upload_mb: int = 25
 
     jwt_secret: str = DEFAULT_JWT_SECRET

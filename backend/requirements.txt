@@ -12,4 +12,6 @@ langchain-community>=0.3
 langchain-text-splitters>=0.3
 langchain-ollama>=0.2
 pypdf>=4.3
+pymupdf4llm>=2.0
 docx2txt>=0.8
+flashrank>=0.2.10

@@ -33,12 +33,19 @@ export default function ChatWindow({
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages]);
+  useEffect(() => {
+    const textarea = inputRef.current;
+    if (!textarea) return;
+    textarea.style.height = "auto";
+    textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
+  }, [input]);
   useEffect(() => {
     if (editingIndex !== null) editInputRef.current?.focus();
   }, [editingIndex]);
@@ -113,7 +120,7 @@ export default function ChatWindow({
     setEditInput(content);
   }
 
-  async function copyQuestion(index: number, content: string) {
+  async function copyMessage(index: number, content: string) {
     if (await copyText(content)) {
       setCopiedIndex(index);
       window.setTimeout(() => setCopiedIndex(null), 1800);
@@ -166,6 +173,7 @@ export default function ChatWindow({
         )}
         {messages.map((m, i) => {
           const isLast = i === messages.length - 1;
+          const previousMessage = messages[i - 1];
           return (
             <article key={i} className={`msg msg-${m.role}${m.error ? " is-error" : ""}`}>
               {m.role === "user" ? (
@@ -212,7 +220,7 @@ export default function ChatWindow({
                         </button>
                         <button
                           className="message-action"
-                          onClick={() => void copyQuestion(i, m.content)}
+                          onClick={() => void copyMessage(i, m.content)}
                           aria-label={`Copy question: ${m.content}`}
                           title="Copy question"
                         >
@@ -253,6 +261,39 @@ export default function ChatWindow({
                   </ol>
                 </details>
               )}
+              {m.role === "assistant" && m.content && !busy && (
+                <div className="message-actions assistant-message-actions">
+                  {m.error ? (
+                    <button
+                      className="message-action"
+                      onClick={() => {
+                        const question = previousMessage;
+                        if (question?.role === "user") void send(question.content, i - 1);
+                      }}
+                      disabled={previousMessage?.role !== "user"}
+                    >
+                      Retry
+                    </button>
+                  ) : (
+                    <button
+                      className="message-action"
+                      onClick={() => void copyMessage(i, m.content)}
+                      aria-label="Copy response"
+                      title="Copy response"
+                    >
+                      {copiedIndex === i ? "Copied" : "Copy"}
+                    </button>
+                  )}
+                  {!m.error && isLast && previousMessage?.role === "user" && (
+                    <button
+                      className="message-action"
+                      onClick={() => void send(previousMessage.content, i - 1)}
+                    >
+                      Regenerate
+                    </button>
+                  )}
+                </div>
+              )}
             </article>
           );
         })}
@@ -262,7 +303,8 @@ export default function ChatWindow({
       <div className="composer">
         <div className="composer-fields">
           <textarea
-            rows={2}
+            ref={inputRef}
+            rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
@@ -270,7 +312,11 @@ export default function ChatWindow({
             aria-label="Your question"
           />
           {busy ? (
-            <button className="btn btn-ghost composer-stop" onClick={() => abortRef.current?.abort()}>
+            <button
+              className="btn btn-ghost composer-stop"
+              onClick={() => abortRef.current?.abort()}
+              aria-label="Stop generating"
+            >
               Stop
             </button>
           ) : (
