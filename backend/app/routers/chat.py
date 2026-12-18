@@ -71,6 +71,20 @@ def get_conversation(
     return _owned_conversation(db, ctx, conversation_id)
 
 
+@router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
+def rename_conversation(
+    conversation_id: str,
+    body: ConversationCreate,
+    ctx: AuthContext = Depends(get_context),
+    db: Session = Depends(get_db),
+):
+    conversation = _owned_conversation(db, ctx, conversation_id)
+    conversation.title = body.title.strip()[:160] or "New chat"
+    db.commit()
+    db.refresh(conversation)
+    return conversation
+
+
 @router.delete("/conversations/{conversation_id}", status_code=204)
 def delete_conversation(
     conversation_id: str,

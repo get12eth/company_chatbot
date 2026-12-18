@@ -169,19 +169,15 @@ export default function ChatApp({ slug }: { slug: string }) {
         <>
           <header className="topbar">
             <div className="brand">{info.bot_name}</div>
-            <div className="who">
-              <span className="who-name">{user.username}</span>
-              {user.role === "manager" && (
+            {user.role === "manager" && (
+              <div className="who">
                 <a className="btn btn-ghost" href="#/">
                   Dashboard
                 </a>
-              )}
-              <button className="btn btn-ghost" onClick={signOut}>
-                Sign out
-              </button>
-            </div>
+              </div>
+            )}
           </header>
-          <ConversationChat branding={info} audience="member" />
+          <ConversationChat branding={info} audience="member" username={user.username} onSignOut={signOut} />
         </>
       ) : (
         <ChatLogin info={info} onAuthed={setUser} />

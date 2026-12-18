@@ -14,6 +14,7 @@ interface Props {
   onConversationCreated?: (conversation: ConversationSummary) => void;
   onConversationActivity?: () => void;
   onBusyChange?: (busy: boolean) => void;
+  onNewChat?: () => void;
 }
 
 function CodeBlock({ children }: { children?: ReactNode }) {
@@ -50,6 +51,7 @@ export default function ChatWindow({
   onConversationCreated,
   onConversationActivity,
   onBusyChange,
+  onNewChat,
 }: Props) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -57,11 +59,14 @@ export default function ChatWindow({
   const [editInput, setEditInput] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
@@ -89,6 +94,33 @@ export default function ChatWindow({
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
+  useEffect(() => {
+    if (!plusMenuOpen) return;
+    const close = () => setPlusMenuOpen(false);
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [plusMenuOpen]);
+
+  async function handleFileUpload(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files);
+    setUploadStatus(`Uploading ${list.length} ${list.length === 1 ? "file" : "files"}…`);
+    try {
+      const res = await api.uploadDocuments(list);
+      if (res.errors.length > 0 && res.ingested.length === 0) {
+        setUploadStatus(`Upload failed: ${res.errors[0].detail}`);
+      } else {
+        setUploadStatus(
+          `Uploaded ${res.ingested.length} ${res.ingested.length === 1 ? "document" : "documents"}.`,
+        );
+      }
+    } catch (err) {
+      setUploadStatus(err instanceof Error ? err.message : "Could not upload files.");
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = "";
+      window.setTimeout(() => setUploadStatus(null), 4000);
+    }
+  }
 
   function handleScroll() {
     const el = listRef.current;
@@ -417,15 +449,103 @@ export default function ChatWindow({
             </svg>
           </button>
         )}
+        {uploadStatus && (
+          <div className="upload-toast" role="status">
+            {uploadStatus}
+          </div>
+        )}
         <div className="composer">
           <div className="composer-fields">
+            <div className="composer-plus-wrap" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`composer-plus-btn${plusMenuOpen ? " is-open" : ""}`}
+                onClick={() => setPlusMenuOpen((open) => !open)}
+                aria-label="More actions"
+                aria-expanded={plusMenuOpen}
+                title="Add or start new"
+                disabled={busy}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 3.2v9.6M3.2 8h9.6" />
+                </svg>
+              </button>
+              {plusMenuOpen && (
+                <div className="chat-popover-menu composer-popover" role="menu">
+                  {audience === "manager" && (
+                    <button
+                      type="button"
+                      className="chat-popover-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        fileInputRef.current?.click();
+                      }}
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M12.2 7.4 7.1 12.5a3 3 0 0 1-4.2-4.2l5.7-5.7a2 2 0 1 1 2.8 2.8L5.7 11.1a1 1 0 0 1-1.4-1.4l4.9-4.9" />
+                      </svg>
+                      <span>Upload files</span>
+                    </button>
+                  )}
+                  {onNewChat && (
+                    <button
+                      type="button"
+                      className="chat-popover-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        onNewChat();
+                      }}
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M8 3.2v9.6M3.2 8h9.6" />
+                      </svg>
+                      <span>New chat</span>
+                    </button>
+                  )}
+                  {messages.length > 0 && (
+                    <button
+                      type="button"
+                      className="chat-popover-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false);
+                        const transcript = messages
+                          .map((m) => `${m.role === "user" ? "You" : branding.bot_name}: ${m.content}`)
+                          .join("\n\n");
+                        void copyText(transcript);
+                        setUploadStatus("Conversation copied to clipboard.");
+                        window.setTimeout(() => setUploadStatus(null), 2500);
+                      }}
+                    >
+                      <svg viewBox="0 0 16 16" aria-hidden="true">
+                        <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
+                        <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
+                      </svg>
+                      <span>Copy conversation</span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {audience === "manager" && (
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept=".pdf,.txt,.md,.docx"
+                  style={{ display: "none" }}
+                  onChange={(e) => void handleFileUpload(e.target.files)}
+                />
+              )}
+            </div>
             <textarea
               ref={inputRef}
               rows={1}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
-              placeholder={`Ask ${branding.bot_name} anything…`}
+              placeholder={`Ask ${branding.bot_name}…`}
               aria-label="Your question"
             />
             {busy ? (

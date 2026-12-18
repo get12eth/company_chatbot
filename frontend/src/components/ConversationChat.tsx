@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
 import type { Branding, ChatMessage, Conversation, ConversationSummary } from "../types";
 import ChatWindow from "./ChatWindow";
@@ -6,6 +6,20 @@ import ChatWindow from "./ChatWindow";
 interface Props {
   branding: Branding;
   audience: "manager" | "member";
+  username: string;
+  onSignOut?: () => void;
+  onOpenSettings?: () => void;
+}
+
+const PINNED_STORAGE_KEY = "rag_pinned_conversations";
+
+function loadPinned(): string[] {
+  try {
+    const raw = localStorage.getItem(PINNED_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as string[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function groupByDate(items: ConversationSummary[]): { label: string; items: ConversationSummary[] }[] {
@@ -33,7 +47,13 @@ function groupByDate(items: ConversationSummary[]): { label: string; items: Conv
     .map(([label, list]) => ({ label, items: list }));
 }
 
-export default function ConversationChat({ branding, audience }: Props) {
+export default function ConversationChat({
+  branding,
+  audience,
+  username,
+  onSignOut,
+  onOpenSettings,
+}: Props) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -43,7 +63,72 @@ export default function ConversationChat({ branding, audience }: Props) {
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
 
-  const grouped = useMemo(() => groupByDate(conversations), [conversations]);
+  // Search chats
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Pin, Rename, 3-dots menu
+  const [pinnedIds, setPinnedIds] = useState<string[]>(loadPinned);
+  const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+
+  // Bottom settings menu
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PINNED_STORAGE_KEY, JSON.stringify(pinnedIds));
+    } catch {
+      /* ignore storage quota errors */
+    }
+  }, [pinnedIds]);
+
+  // Close menus on outside click
+  useEffect(() => {
+    if (!menuOpenId && !settingsOpen) return;
+    const close = () => {
+      setMenuOpenId(null);
+      setSettingsOpen(false);
+    };
+    window.addEventListener("click", close);
+    return () => window.removeEventListener("click", close);
+  }, [menuOpenId, settingsOpen]);
+
+  // Ctrl+Shift+K shortcut for Search chats
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSidebarCollapsed(false);
+        setSearchOpen(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 40);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+
+  const filteredConversations = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return conversations;
+    return conversations.filter((c) => c.title.toLowerCase().includes(q));
+  }, [conversations, searchQuery]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const pinnedList = useMemo(
+    () => filteredConversations.filter((c) => pinnedSet.has(c.id)),
+    [filteredConversations, pinnedSet],
+  );
+  const unpinnedGrouped = useMemo(
+    () => groupByDate(filteredConversations.filter((c) => !pinnedSet.has(c.id))),
+    [filteredConversations, pinnedSet],
+  );
 
   const openConversation = useCallback(async (id: string) => {
     setHistoryLoading(true);
@@ -111,12 +196,42 @@ export default function ConversationChat({ branding, audience }: Props) {
     setConversations((prev) => [conversation, ...prev.filter((item) => item.id !== conversation.id)]);
   }
 
+  function togglePin(id: string) {
+    setPinnedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [id, ...prev]));
+    setMenuOpenId(null);
+  }
+
+  function startRename(c: ConversationSummary) {
+    setMenuOpenId(null);
+    setRenamingId(c.id);
+    setRenameValue(c.title);
+  }
+
+  async function submitRename(e: FormEvent, id: string) {
+    e.preventDefault();
+    const trimmed = renameValue.trim();
+    if (!trimmed) {
+      setRenamingId(null);
+      return;
+    }
+    try {
+      const updated = await api.renameConversation(id, trimmed);
+      setConversations((prev) => prev.map((c) => (c.id === id ? updated : c)));
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not rename this conversation.");
+    } finally {
+      setRenamingId(null);
+    }
+  }
+
   async function deleteConversation(id: string) {
+    setMenuOpenId(null);
     if (!window.confirm("Delete this conversation? This cannot be undone.")) return;
     try {
       await api.deleteConversation(id);
       const remaining = conversations.filter((item) => item.id !== id);
       setConversations(remaining);
+      setPinnedIds((prev) => prev.filter((x) => x !== id));
       if (activeConversationId === id) {
         setActiveConversationId(null);
         setMessages([]);
@@ -125,6 +240,111 @@ export default function ConversationChat({ branding, audience }: Props) {
     } catch (err) {
       setHistoryError(err instanceof Error ? err.message : "Could not delete this conversation.");
     }
+  }
+
+  function renderConversationRow(conversation: ConversationSummary) {
+    const isPinned = pinnedSet.has(conversation.id);
+    const isMenuOpen = menuOpenId === conversation.id;
+
+    if (renamingId === conversation.id) {
+      return (
+        <form
+          key={conversation.id}
+          className="conversation-rename-form"
+          onSubmit={(e) => void submitRename(e, conversation.id)}
+        >
+          <input
+            className="conversation-rename-input"
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            onBlur={() => setRenamingId(null)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setRenamingId(null);
+            }}
+            autoFocus
+            maxLength={160}
+            aria-label="Rename conversation"
+          />
+        </form>
+      );
+    }
+
+    return (
+      <div
+        className={`conversation-row${activeConversationId === conversation.id ? " is-active" : ""}${isMenuOpen ? " is-menu-open" : ""}`}
+        key={conversation.id}
+      >
+        <button
+          className="conversation-open"
+          onClick={() => void openConversation(conversation.id)}
+          title={conversation.title}
+          disabled={chatBusy || historyLoading}
+        >
+          <span>{conversation.title}</span>
+        </button>
+        {isPinned && !isMenuOpen && (
+          <span className="pin-indicator" title="Pinned" aria-hidden="true">
+            <svg viewBox="0 0 16 16">
+              <path d="M9.8 2.2 13.8 6.2l-1.4 1.4-.9-.3-2.3 2.3.4 2.1-1.1 1.1-2.5-2.5-2.8 2.8-.7-.7 2.8-2.8-2.5-2.5 1.1-1.1 2.1.4 2.3-2.3-.3-.9 1.4-1.4Z" />
+            </svg>
+          </span>
+        )}
+        <div className="conversation-menu-wrap" onClick={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="conversation-dots"
+            onClick={() => setMenuOpenId(isMenuOpen ? null : conversation.id)}
+            aria-label={`More options for ${conversation.title}`}
+            aria-expanded={isMenuOpen}
+            title="More options"
+            disabled={chatBusy || historyLoading}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="8" cy="3.2" r="1.3" />
+              <circle cx="8" cy="8" r="1.3" />
+              <circle cx="8" cy="12.8" r="1.3" />
+            </svg>
+          </button>
+          {isMenuOpen && (
+            <div className="chat-popover-menu" role="menu">
+              <button
+                type="button"
+                className="chat-popover-item"
+                role="menuitem"
+                onClick={() => togglePin(conversation.id)}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M9.8 2.2 13.8 6.2l-1.4 1.4-.9-.3-2.3 2.3.4 2.1-1.1 1.1-2.5-2.5-2.8 2.8-.7-.7 2.8-2.8-2.5-2.5 1.1-1.1 2.1.4 2.3-2.3-.3-.9 1.4-1.4Z" />
+                </svg>
+                <span>{isPinned ? "Unpin" : "Pin"}</span>
+              </button>
+              <button
+                type="button"
+                className="chat-popover-item"
+                role="menuitem"
+                onClick={() => startRename(conversation)}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="m10.9 2.1 3 3M2.5 13.5l.8-3.2L11.8 1.8a1.4 1.4 0 0 1 2 0l.4.4a1.4 1.4 0 0 1 0 2l-8.5 8.5-3.2.8Z" />
+                </svg>
+                <span>Rename</span>
+              </button>
+              <button
+                type="button"
+                className="chat-popover-item is-danger"
+                role="menuitem"
+                onClick={() => void deleteConversation(conversation.id)}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3 4.5h10M6 4.5V3a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1v1.5M4.5 4.5l.7 8.5a1 1 0 0 0 1 .9h3.6a1 1 0 0 0 1-.9l.7-8.5" />
+                </svg>
+                <span>Delete</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -152,71 +372,158 @@ export default function ConversationChat({ branding, audience }: Props) {
       )}
 
       <aside className="conversation-sidebar" aria-label="Chat history">
-        <div className="sidebar-top">
-          <button
-            className="new-chat-button"
-            onClick={startNewChat}
-            disabled={chatBusy || historyLoading}
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M8 3.2v9.6M3.2 8h9.6" />
-            </svg>
-            <span>New chat</span>
-          </button>
-          <button
-            type="button"
-            className="sidebar-toggle-btn"
-            onClick={() => setSidebarCollapsed(true)}
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar"
-          >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <rect x="2" y="2.5" width="12" height="11" rx="2" />
-              <path d="M6 2.5v11" />
-            </svg>
-          </button>
+        <div className="sidebar-header">
+          <span className="sidebar-brand">{branding.bot_name}</span>
+          <div className="sidebar-header-actions">
+            <button
+              type="button"
+              className={`sidebar-toggle-btn${searchOpen ? " is-active" : ""}`}
+              onClick={() => {
+                setSearchOpen((prev) => {
+                  if (prev) setSearchQuery("");
+                  return !prev;
+                });
+              }}
+              aria-label="Search chats"
+              title="Search chats (Ctrl+Shift+K)"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7.2" cy="7.2" r="4.7" />
+                <path d="m10.8 10.8 3 3" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="sidebar-toggle-btn"
+              onClick={() => setSidebarCollapsed(true)}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                <path d="M6 2.5v11" />
+              </svg>
+            </button>
+          </div>
         </div>
+
+        {searchOpen && (
+          <div className="sidebar-search">
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <circle cx="7.2" cy="7.2" r="4.7" />
+              <path d="m10.8 10.8 3 3" />
+            </svg>
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search chats…"
+              aria-label="Search chats"
+            />
+          </div>
+        )}
+
+        <button
+          className="new-chat-button"
+          onClick={startNewChat}
+          disabled={chatBusy || historyLoading}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M11.5 2.5 13.5 4.5 6 12H4v-2l7.5-7.5Z" />
+            <path d="M3 13.5h10" />
+          </svg>
+          <span>New chat</span>
+        </button>
 
         <div className="conversation-list">
           {historyLoading && conversations.length === 0 ? (
             <p className="conversation-empty">Loading chats…</p>
-          ) : conversations.length === 0 ? (
-            <p className="conversation-empty">Your conversations will appear here.</p>
+          ) : filteredConversations.length === 0 ? (
+            <p className="conversation-empty">
+              {searchQuery ? "No matching chats." : "Your conversations will appear here."}
+            </p>
           ) : (
-            grouped.map((group) => (
-              <div className="conversation-group" key={group.label}>
-                <p className="conversation-heading">{group.label}</p>
-                {group.items.map((conversation) => (
-                  <div
-                    className={`conversation-row${activeConversationId === conversation.id ? " is-active" : ""}`}
-                    key={conversation.id}
-                  >
-                    <button
-                      className="conversation-open"
-                      onClick={() => void openConversation(conversation.id)}
-                      title={conversation.title}
-                      disabled={chatBusy || historyLoading}
-                    >
-                      <span>{conversation.title}</span>
-                    </button>
-                    <button
-                      className="conversation-delete"
-                      onClick={() => void deleteConversation(conversation.id)}
-                      aria-label={`Delete conversation: ${conversation.title}`}
-                      title="Delete chat"
-                      disabled={chatBusy || historyLoading}
-                    >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-                      </svg>
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ))
+            <>
+              {pinnedList.length > 0 && (
+                <div className="conversation-group">
+                  <p className="conversation-heading">Pinned</p>
+                  {pinnedList.map(renderConversationRow)}
+                </div>
+              )}
+              {unpinnedGrouped.map((group) => (
+                <div className="conversation-group" key={group.label}>
+                  <p className="conversation-heading">{group.label}</p>
+                  {group.items.map(renderConversationRow)}
+                </div>
+              ))}
+            </>
           )}
         </div>
         {historyError && <p className="conversation-error" role="alert">{historyError}</p>}
+
+        <div className="sidebar-footer" onClick={(e) => e.stopPropagation()}>
+          <div className="sidebar-user">
+            <span className="sidebar-user-avatar" aria-hidden="true">
+              {username.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="sidebar-user-name" title={username}>
+              {username}
+            </span>
+          </div>
+          <div className="sidebar-settings-wrap">
+            <button
+              type="button"
+              className="sidebar-toggle-btn"
+              onClick={() => setSettingsOpen((open) => !open)}
+              aria-label="Settings"
+              aria-expanded={settingsOpen}
+              title="Settings"
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.2" />
+                <path d="M8 1.8v1.5M8 12.7v1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M1.8 8h1.5M12.7 8h1.5M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" />
+              </svg>
+            </button>
+            {settingsOpen && (
+              <div className="chat-popover-menu settings-popover" role="menu">
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    className="chat-popover-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onOpenSettings();
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="8" cy="8" r="2.2" />
+                      <path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5" />
+                    </svg>
+                    <span>Assistant settings</span>
+                  </button>
+                )}
+                {onSignOut && (
+                  <button
+                    type="button"
+                    className="chat-popover-item is-danger"
+                    role="menuitem"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onSignOut();
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6M10.5 11.5 14 8l-3.5-3.5M14 8H6" />
+                    </svg>
+                    <span>Sign out</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
       </aside>
 
       <main className="main chat-main">
@@ -253,6 +560,7 @@ export default function ConversationChat({ branding, audience }: Props) {
           onConversationCreated={onConversationCreated}
           onConversationActivity={() => void refreshConversations()}
           onBusyChange={setChatBusy}
+          onNewChat={startNewChat}
         />
       </main>
     </div>

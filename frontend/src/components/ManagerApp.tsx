@@ -108,7 +108,13 @@ export default function ManagerApp() {
         )}
         {tab === "members" && <MembersPanel />}
         {tab === "chat" && (
-          <ConversationChat branding={business} audience="manager" />
+          <ConversationChat
+            branding={business}
+            audience="manager"
+            username={user.username}
+            onSignOut={signOut}
+            onOpenSettings={() => setTab("assistant")}
+          />
         )}
       </main>
     </div>
