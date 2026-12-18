@@ -61,7 +61,7 @@ class Business(Base):
     show_sources: Mapped[bool] = mapped_column(Boolean, default=True)
 
     # Access
-    allow_signup: Mapped[bool] = mapped_column(Boolean, default=False)
+    allow_signup: Mapped[bool] = mapped_column(Boolean, default=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     users: Mapped[list["User"]] = relationship(
@@ -115,6 +115,13 @@ class Chunk(Base):
     __tablename__ = "chunks"
     __table_args__ = (
         Index("ix_chunks_content_tsv", "content_tsv", postgresql_using="gin"),
+        Index("ix_chunks_business_doc", "business_id", "doc_id"),
+        Index(
+            "ix_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
@@ -159,6 +166,18 @@ def init_db() -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_chunks_content_tsv "
                 "ON chunks USING gin (content_tsv)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_chunks_business_doc "
+                "ON chunks (business_id, doc_id)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw "
+                "ON chunks USING hnsw (embedding vector_cosine_ops)"
             )
         )
 

@@ -17,7 +17,7 @@ from app.auth import (
 )
 from app.config import get_settings
 from app.db import Business, User, get_db
-from app.schemas import AuthResponse, LoginRequest, RegisterManager, UserOut
+from app.schemas import AuthResponse, ForgotPasswordReset, LoginRequest, RegisterManager, UserOut
 
 router = APIRouter(prefix="/api/auth", tags=["document manager"])
 
@@ -67,6 +67,23 @@ def login(body: LoginRequest, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Incorrect username or password.")
     throttle.clear(key)
     return _response(user)
+
+
+@router.post("/reset-password", status_code=204)
+def reset_manager_password(
+    body: ForgotPasswordReset, request: Request, db: Session = Depends(get_db)
+):
+    """Reset a forgotten password for a document manager account."""
+    key = throttle.key(request, "dashboard:reset", body.username)
+    throttle.check(key)
+    user = db.scalar(select(User).where(User.username == body.username, User.role == "manager"))
+    if user is None:
+        throttle.fail(key)
+        raise HTTPException(status_code=404, detail="No document manager account found with that username.")
+    throttle.clear(key)
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/me", response_model=UserOut)

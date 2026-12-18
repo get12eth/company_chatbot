@@ -106,7 +106,7 @@ export default function ManagerApp() {
         {tab === "assistant" && (
           <AssistantSettings business={business} onSaved={setBusiness} onDeleted={signOut} />
         )}
-        {tab === "members" && <MembersPanel slug={business.slug} />}
+        {tab === "members" && <MembersPanel />}
         {tab === "chat" && (
           <ConversationChat branding={business} audience="manager" />
         )}

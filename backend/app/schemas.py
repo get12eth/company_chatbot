@@ -41,6 +41,16 @@ class PasswordReset(BaseModel):
     password: str = Field(min_length=8, max_length=128)
 
 
+class ForgotPasswordReset(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    new_password: str = Field(min_length=8, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _lower(cls, v: str) -> str:
+        return v.strip().lower()
+
+
 class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
@@ -78,7 +88,7 @@ class BusinessSettings(BaseModel):
     show_sources: bool = True
 
     # Access
-    allow_signup: bool = False
+    allow_signup: bool = True
 
     @field_validator("starter_questions")
     @classmethod

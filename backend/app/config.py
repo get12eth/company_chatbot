@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     # server (LM Studio, vLLM, llama.cpp server, a hosted API) and needs `pip install langchain-openai`.
     llm_provider: Literal["ollama", "openai"] = "ollama"
     llm_model: str = "llama3.2"
+    # Optional smaller/faster model just for rewriting follow-up questions (defaults to llm_model).
+    contextualize_llm_model: str | None = None
     llm_base_url: str | None = None  # ollama: defaults to OLLAMA_BASE_URL
     llm_api_key: str | None = None  # openai: not needed for most local servers
 
@@ -41,6 +43,12 @@ class Settings(BaseSettings):
     reranker_model: str = "ms-marco-MiniLM-L-12-v2"
     reranker_candidates: int = 20
     reranker_min_score: float = 0.0
+
+    # In-memory LRU/TTL caches (set size or TTL to 0 to disable).
+    embedding_cache_size: int = 512
+    embedding_cache_ttl_seconds: int = 3600
+    answer_cache_size: int = 256
+    answer_cache_ttl_seconds: int = 600
 
     data_dir: Path = Path("./data")
     chunk_size: int = 600

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { api, streamChat } from "../api";
 import { copyText } from "../brand";
@@ -16,6 +16,31 @@ interface Props {
   onBusyChange?: (busy: boolean) => void;
 }
 
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const preRef = useRef<HTMLPreElement>(null);
+
+  async function copyCode() {
+    const text = preRef.current?.innerText ?? "";
+    if (text && (await copyText(text))) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    }
+  }
+
+  return (
+    <div className="code-block">
+      <div className="code-block-header">
+        <span>Code</span>
+        <button type="button" className="code-copy-btn" onClick={() => void copyCode()}>
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      <pre ref={preRef}>{children}</pre>
+    </div>
+  );
+}
+
 export default function ChatWindow({
   branding,
   audience,
@@ -31,15 +56,22 @@ export default function ChatWindow({
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editInput, setEditInput] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const editInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: "end" });
-  }, [messages]);
+    const el = listRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+    if (nearBottom || busy) {
+      endRef.current?.scrollIntoView({ block: "end", behavior: busy ? "auto" : "smooth" });
+    }
+  }, [messages, busy]);
   useEffect(() => {
     const textarea = inputRef.current;
     if (!textarea) return;
@@ -57,6 +89,16 @@ export default function ChatWindow({
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
+
+  function handleScroll() {
+    const el = listRef.current;
+    if (!el) return;
+    setShowScrollBtn(el.scrollHeight - el.scrollTop - el.clientHeight > 160);
+  }
+
+  function scrollToBottom() {
+    endRef.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+  }
 
   const patchLast = (fn: (m: ChatMessage) => ChatMessage) =>
     onMessages((prev) => (prev.length ? [...prev.slice(0, -1), fn(prev[prev.length - 1])] : prev));
@@ -147,24 +189,33 @@ export default function ChatWindow({
     }
   }
 
-  const welcome = branding.welcome_message || `Hi, I'm ${branding.bot_name}. Ask me about ${branding.name}.`;
+  const welcome = branding.welcome_message || `Hi, I'm ${branding.bot_name}. Ask me anything about ${branding.name}.`;
+  const botInitial = branding.bot_name.slice(0, 1).toUpperCase();
 
   return (
     <section className="panel chat">
-      <div className={`messages${messages.length === 0 ? " is-empty" : ""}`} aria-live="polite">
+      <div
+        ref={listRef}
+        onScroll={handleScroll}
+        className={`messages${messages.length === 0 ? " is-empty" : ""}`}
+        aria-live="polite"
+      >
         {messages.length === 0 && (
           <div className="empty-chat">
-            <div className="assistant-mark" aria-hidden="true">{branding.bot_name.slice(0, 1).toUpperCase()}</div>
+            <div className="assistant-mark" aria-hidden="true">
+              {botInitial}
+            </div>
             <div className="empty-chat-copy">
               <p className="eyebrow">{branding.name} assistant</p>
-              <h1>How can I help?</h1>
+              <h1>How can I help you today?</h1>
               <p>{welcome}</p>
             </div>
             {branding.starter_questions.length > 0 && (
               <div className="starters" aria-label="Suggested questions">
                 {branding.starter_questions.map((q) => (
                   <button key={q} className="chip" onClick={() => void send(q)} disabled={busy}>
-                    {q}
+                    <span className="chip-text">{q}</span>
+                    <span className="chip-arrow" aria-hidden="true">→</span>
                   </button>
                 ))}
               </div>
@@ -173,6 +224,7 @@ export default function ChatWindow({
         )}
         {messages.map((m, i) => {
           const isLast = i === messages.length - 1;
+          const isStreaming = busy && isLast && m.role === "assistant";
           const previousMessage = messages[i - 1];
           return (
             <article key={i} className={`msg msg-${m.role}${m.error ? " is-error" : ""}`}>
@@ -198,7 +250,7 @@ export default function ChatWindow({
                           onClick={() => void send(editInput, i)}
                           disabled={busy || !editInput.trim()}
                         >
-                          Update
+                          Save &amp; resend
                         </button>
                       </div>
                     </>
@@ -240,58 +292,109 @@ export default function ChatWindow({
                     </>
                   )}
                 </>
-              ) : m.content === "" && busy && isLast ? (
-                <p className="pending">Searching the documents…</p>
               ) : (
-                <ReactMarkdown>{m.content}</ReactMarkdown>
-              )}
-              {m.sources && m.sources.length > 0 && !m.error && (
-                <details className="sources">
-                  <summary>{m.sources.length} sources</summary>
-                  <ol>
-                    {m.sources.map((s, j) => (
-                      <li key={j}>
-                        <span className="source-file">
-                          {s.filename}
-                          {s.page != null && `, page ${s.page}`}
+                <div className="assistant-row">
+                  <div className={`assistant-avatar${isStreaming ? " is-pulsing" : ""}`} aria-hidden="true">
+                    {botInitial}
+                  </div>
+                  <div className="assistant-body">
+                    <div className="assistant-name">{branding.bot_name}</div>
+                    {m.content === "" && isStreaming ? (
+                      <div className="thinking" role="status">
+                        <span className="thinking-dots" aria-hidden="true">
+                          <i />
+                          <i />
+                          <i />
                         </span>
-                        <span className="source-snippet">{s.snippet}</span>
-                      </li>
-                    ))}
-                  </ol>
-                </details>
-              )}
-              {m.role === "assistant" && m.content && !busy && (
-                <div className="message-actions assistant-message-actions">
-                  {m.error ? (
-                    <button
-                      className="message-action"
-                      onClick={() => {
-                        const question = previousMessage;
-                        if (question?.role === "user") void send(question.content, i - 1);
-                      }}
-                      disabled={previousMessage?.role !== "user"}
-                    >
-                      Retry
-                    </button>
-                  ) : (
-                    <button
-                      className="message-action"
-                      onClick={() => void copyMessage(i, m.content)}
-                      aria-label="Copy response"
-                      title="Copy response"
-                    >
-                      {copiedIndex === i ? "Copied" : "Copy"}
-                    </button>
-                  )}
-                  {!m.error && isLast && previousMessage?.role === "user" && (
-                    <button
-                      className="message-action"
-                      onClick={() => void send(previousMessage.content, i - 1)}
-                    >
-                      Regenerate
-                    </button>
-                  )}
+                        <span>Searching documents…</span>
+                      </div>
+                    ) : (
+                      <div className={`markdown-body${isStreaming ? " is-streaming" : ""}`}>
+                        <ReactMarkdown
+                          components={{
+                            pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+                          }}
+                        >
+                          {m.content}
+                        </ReactMarkdown>
+                      </div>
+                    )}
+                    {m.sources && m.sources.length > 0 && !m.error && (
+                      <details className="sources">
+                        <summary>
+                          <svg viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M3.5 2.5h6l3 3v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+                            <path d="M9.5 2.5v3h3M5.5 8.5h5M5.5 11h3.5" />
+                          </svg>
+                          <span>
+                            {m.sources.length} {m.sources.length === 1 ? "source" : "sources"}
+                          </span>
+                        </summary>
+                        <div className="source-cards">
+                          {m.sources.map((s, j) => (
+                            <div className="source-card" key={j}>
+                              <div className="source-card-head">
+                                <span className="source-index">{j + 1}</span>
+                                <span className="source-file">{s.filename}</span>
+                                {s.page != null && <span className="source-page">p. {s.page}</span>}
+                              </div>
+                              <p className="source-snippet">{s.snippet}</p>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {m.content && !busy && (
+                      <div className="message-actions assistant-message-actions">
+                        {m.error ? (
+                          <button
+                            className="message-action"
+                            onClick={() => {
+                              const question = previousMessage;
+                              if (question?.role === "user") void send(question.content, i - 1);
+                            }}
+                            disabled={previousMessage?.role !== "user"}
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M2.5 8a5.5 5.5 0 1 1 1.4 3.7M2.5 12V8.5H6" />
+                            </svg>
+                            <span>Retry</span>
+                          </button>
+                        ) : (
+                          <button
+                            className="message-action"
+                            onClick={() => void copyMessage(i, m.content)}
+                            aria-label="Copy response"
+                            title="Copy response"
+                          >
+                            {copiedIndex === i ? (
+                              <span className="copied-label">Copied</span>
+                            ) : (
+                              <>
+                                <svg viewBox="0 0 16 16" aria-hidden="true">
+                                  <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
+                                  <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
+                                </svg>
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {!m.error && isLast && previousMessage?.role === "user" && (
+                          <button
+                            className="message-action"
+                            onClick={() => void send(previousMessage.content, i - 1)}
+                            title="Regenerate response"
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M2.5 8a5.5 5.5 0 1 1 1.4 3.7M2.5 12V8.5H6" />
+                            </svg>
+                            <span>Regenerate</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
             </article>
@@ -300,36 +403,58 @@ export default function ChatWindow({
         <div ref={endRef} />
       </div>
 
-      <div className="composer">
-        <div className="composer-fields">
-          <textarea
-            ref={inputRef}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={onKeyDown}
-            placeholder={`Message ${branding.bot_name}`}
-            aria-label="Your question"
-          />
-          {busy ? (
-            <button
-              className="btn btn-ghost composer-stop"
-              onClick={() => abortRef.current?.abort()}
-              aria-label="Stop generating"
-            >
-              Stop
-            </button>
-          ) : (
-            <button
-              className="btn composer-send"
-              onClick={() => void send()}
-              disabled={!input.trim()}
-              aria-label="Send message"
-              title="Send message"
-            >
-              <span aria-hidden="true">↑</span>
-            </button>
-          )}
+      <div className="composer-wrap">
+        {showScrollBtn && (
+          <button
+            type="button"
+            className="scroll-bottom-btn"
+            onClick={scrollToBottom}
+            aria-label="Scroll to latest message"
+            title="Scroll to bottom"
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3v10M4 9l4 4 4-4" />
+            </svg>
+          </button>
+        )}
+        <div className="composer">
+          <div className="composer-fields">
+            <textarea
+              ref={inputRef}
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={onKeyDown}
+              placeholder={`Ask ${branding.bot_name} anything…`}
+              aria-label="Your question"
+            />
+            {busy ? (
+              <button
+                className="btn composer-stop"
+                onClick={() => abortRef.current?.abort()}
+                aria-label="Stop generating"
+                title="Stop generating"
+              >
+                <span className="stop-square" aria-hidden="true" />
+              </button>
+            ) : (
+              <button
+                className="btn composer-send"
+                onClick={() => void send()}
+                disabled={!input.trim()}
+                aria-label="Send message"
+                title="Send message"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4 7.5 8 3.5l4 4" />
+                </svg>
+              </button>
+            )}
+          </div>
+          <div className="composer-footer">
+            <span>Enter to send · Shift + Enter for new line</span>
+            <span>Answers are grounded in {branding.name}&apos;s documents</span>
+          </div>
         </div>
       </div>
     </section>

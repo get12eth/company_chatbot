@@ -5,17 +5,41 @@ import type { PublicBusiness, User } from "../types";
 import ConversationChat from "./ConversationChat";
 
 function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: User) => void }) {
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "reset">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  function switchMode(next: "login" | "register" | "reset") {
+    setMode(next);
+    setError(null);
+    setNotice(null);
+    setPassword("");
+    setConfirmPassword("");
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    setNotice(null);
+    if (mode === "reset" && password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
+    setBusy(true);
     try {
+      if (mode === "reset") {
+        await api.publicResetPassword(info.slug, username, password);
+        setMode("login");
+        setPassword("");
+        setConfirmPassword("");
+        setNotice("Password updated. Sign in with your new password.");
+        setBusy(false);
+        return;
+      }
       const res =
         mode === "login"
           ? await api.publicLogin(info.slug, username, password)
@@ -33,39 +57,59 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
       <form className="auth-card" onSubmit={submit}>
         <h1>{info.bot_name}</h1>
         <p className="hint">{info.name}</p>
-        <h2>{mode === "login" ? "Sign in to chat" : "Create your chat account"}</h2>
+        <h2>
+          {mode === "login"
+            ? "Sign in to chat"
+            : mode === "register"
+              ? "Create your chat account"
+              : "Reset forgotten password"}
+        </h2>
         <label className="field">
           <span>Username</span>
           <input value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus autoComplete="username" />
         </label>
         <label className="field">
-          <span>Password</span>
+          <span>{mode === "reset" ? "New password" : "Password"}</span>
           <input
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
-            minLength={mode === "register" ? 8 : 1}
+            minLength={mode === "login" ? 1 : 8}
             autoComplete={mode === "login" ? "current-password" : "new-password"}
           />
-          {mode === "register" && <small className="hint">At least 8 characters.</small>}
+          {mode !== "login" && <small className="hint">At least 8 characters.</small>}
         </label>
+        {mode === "reset" && (
+          <label className="field">
+            <span>Confirm new password</span>
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              required
+              minLength={8}
+              autoComplete="new-password"
+            />
+          </label>
+        )}
+        {notice && <p className="hint" role="status">{notice}</p>}
         {error && <p className="error" role="alert">{error}</p>}
         <button className="btn" type="submit" disabled={busy}>
-          {mode === "login" ? "Sign in" : "Create account"}
+          {mode === "login" ? "Sign in" : mode === "register" ? "Create account" : "Reset password"}
         </button>
-        {info.allow_signup && (
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              setMode(mode === "login" ? "register" : "login");
-              setError(null);
-            }}
-          >
-            {mode === "login" ? "No account yet? Create one" : "Have an account? Sign in"}
+        {mode === "login" && (
+          <button type="button" className="link" onClick={() => switchMode("reset")}>
+            Forgot password?
           </button>
         )}
+        <button
+          type="button"
+          className="link"
+          onClick={() => switchMode(mode === "login" ? "register" : "login")}
+        >
+          {mode === "login" ? "No account yet? Create one" : "Back to sign in"}
+        </button>
       </form>
     </div>
   );

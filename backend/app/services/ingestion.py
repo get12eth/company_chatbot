@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, select
 from app.config import get_settings
 from app.db import Chunk, session_scope
 from app.schemas import DocumentInfo
+from app.services.cache import bump_doc_version
 from app.services.llm import get_embeddings
 from app.services.vectorstore import check_dimension
 
@@ -147,6 +148,7 @@ def ingest_file(business_id: str, path: Path, doc_id: str, filename: str) -> Doc
     with session_scope() as db:
         db.add_all(rows)
         db.commit()
+    bump_doc_version(business_id)
 
     return DocumentInfo(
         doc_id=doc_id, filename=filename, chunks=len(rows), uploaded_at=uploaded_at.isoformat()
@@ -176,6 +178,7 @@ def delete_document(business_id: str, doc_id: str) -> bool:
         db.commit()
         removed = result.rowcount > 0
     if removed:
+        bump_doc_version(business_id)
         for f in (get_settings().uploads_dir / business_id).glob(f"{doc_id}.*"):
             f.unlink(missing_ok=True)
     return removed

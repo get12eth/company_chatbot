@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -81,20 +82,73 @@ def delete_conversation(
     return Response(status_code=204)
 
 
-@router.post("/chat")
-async def chat(
-    body: ChatRequest,
-    ctx: AuthContext = Depends(get_context),
-    db: Session = Depends(get_db),
-):
-    """Open to every signed-in person of the business: members and the manager."""
-    if body.conversation_id:
-        conversation = _owned_conversation(db, ctx, body.conversation_id)
+def _append_user_message(
+    business_id: str, user_id: str, conversation_id: str, body: ChatRequest
+) -> None:
+    """Persist the user's prompt before streaming starts. Blocking; run via asyncio.to_thread."""
+    with session_scope() as db:
+        conversation = db.scalar(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.business_id == business_id,
+                Conversation.user_id == user_id,
+            )
+        )
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
         history = [message.model_dump(exclude_none=True) for message in body.history]
         conversation.messages = [*history, {"role": "user", "content": body.message}]
         if not body.history:
             conversation.title = body.message[:160]
         db.commit()
+
+
+def _append_assistant_message(
+    business_id: str,
+    user_id: str,
+    conversation_id: str,
+    answer: str,
+    sources: list,
+    failed: bool,
+) -> None:
+    """Persist the assistant's streamed reply. Blocking; run via asyncio.to_thread."""
+    with session_scope() as history_db:
+        saved = history_db.scalar(
+            select(Conversation).where(
+                Conversation.id == conversation_id,
+                Conversation.business_id == business_id,
+                Conversation.user_id == user_id,
+            )
+        )
+        if saved is not None:
+            saved.messages = [
+                *saved.messages,
+                {
+                    "role": "assistant",
+                    "content": answer
+                    if not failed
+                    else "Sorry, I couldn't answer that just now. Please try again in a moment.",
+                    "sources": sources,
+                    "error": failed,
+                },
+            ]
+            history_db.commit()
+
+
+@router.post("/chat")
+async def chat(
+    body: ChatRequest,
+    ctx: AuthContext = Depends(get_context),
+):
+    """Open to every signed-in person of the business: members and the manager."""
+    if body.conversation_id:
+        await asyncio.to_thread(
+            _append_user_message,
+            ctx.business.id,
+            ctx.user.id,
+            body.conversation_id,
+            body,
+        )
 
     async def event_stream():
         answer = ""
@@ -116,27 +170,15 @@ async def chat(
             yield json.dumps({"type": "error", "message": msg}) + "\n"
         finally:
             if body.conversation_id:
-                with session_scope() as history_db:
-                    saved = history_db.scalar(
-                        select(Conversation).where(
-                            Conversation.id == body.conversation_id,
-                            Conversation.business_id == ctx.business.id,
-                            Conversation.user_id == ctx.user.id,
-                        )
-                    )
-                    if saved is not None:
-                        saved.messages = [
-                            *saved.messages,
-                            {
-                                "role": "assistant",
-                                "content": answer
-                                if not failed
-                                else "Sorry, I couldn't answer that just now. Please try again in a moment.",
-                                "sources": sources,
-                                "error": failed,
-                            },
-                        ]
-                        history_db.commit()
+                await asyncio.to_thread(
+                    _append_assistant_message,
+                    ctx.business.id,
+                    ctx.user.id,
+                    body.conversation_id,
+                    answer,
+                    sources,
+                    failed,
+                )
 
     # NDJSON: one JSON event per line, easy to parse with fetch + ReadableStream.
     return StreamingResponse(

@@ -7,6 +7,7 @@ from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from app.config import get_settings
 from app.schemas import BusinessOut, HistoryMessage
+from app.services.cache import get_answer_cache, get_doc_version, normalize_question
 from app.services.llm import get_llm
 from app.services.vectorstore import search_chunks
 
@@ -20,6 +21,29 @@ FAREWELLS = {"bye", "goodbye", "bye bye", "see you", "see you later", "see you s
              "good night", "take care", "have a nice day"}
 IDENTITY = {"who are you", "what are you", "what is your name", "what can you do", "help"}
 
+# Pronouns, deictics, and continuation cues that indicate a follow-up depends on prior turns.
+_FOLLOWUP_CUES = frozenset(
+    {
+        "it", "its", "it's", "this", "that", "that's", "these", "those",
+        "they", "them", "their", "theirs", "he", "him", "his", "she", "her", "hers",
+        "same", "above", "previous", "earlier", "former", "latter",
+        "more", "else", "also", "too", "either", "neither", "instead", "otherwise",
+        "other", "another", "one", "ones",
+    }
+)
+_CONTINUATION_STARTERS = ("and ", "but ", "or ", "so ", "also ", "what about ", "how about ")
+
+
+def _needs_contextualization(message: str) -> bool:
+    """Return True if a follow-up likely relies on prior chat history and needs rewriting."""
+    lowered = message.strip().lower()
+    if lowered.startswith(_CONTINUATION_STARTERS):
+        return True
+    words = re.findall(r"[a-z']+", lowered)
+    # Very short questions ("Why?", "How much?", "For contractors?") almost always need context.
+    if len(words) <= 4:
+        return True
+    return any(w in _FOLLOWUP_CUES for w in words)
 
 
 #Step A: turn a follow-up ("What does it connect?") into a standalone question.
@@ -36,7 +60,11 @@ contextualize_prompt = ChatPromptTemplate.from_messages(
         ("human", "{input}"),
     ]
 )
-contextualize_chain = contextualize_prompt | get_llm(0.0) | StrOutputParser()
+contextualize_chain = (
+    contextualize_prompt
+    | get_llm(0.0, get_settings().contextualize_llm_model)
+    | StrOutputParser()
+)
 
 # Step B: answer from retrieved context, shaped by the business's own settings.
 qa_prompt = ChatPromptTemplate.from_messages(
@@ -114,6 +142,18 @@ def _source(doc) -> dict[str, Any]:
     }
 
 
+def _business_cache_fingerprint(business: BusinessOut) -> tuple:
+    return (
+        business.bot_name,
+        business.tone,
+        business.language,
+        business.instructions,
+        business.top_k,
+        business.temperature,
+        business.show_sources,
+    )
+
+
 async def stream_rag(
     business: BusinessOut, message: str, history: list[HistoryMessage]
 ) -> AsyncIterator[dict[str, Any]]:
@@ -128,10 +168,28 @@ async def stream_rag(
         yield {"type": "token", "content": reply}
         yield {"type": "done"}
         return
-    
-    if chat_history:  # only rewrite when there is history to resolve
+
+    answer_cache = get_answer_cache()
+    cache_key: tuple | None = None
+    if not chat_history and answer_cache.enabled:
+        cache_key = (
+            business.id,
+            normalize_question(message),
+            get_doc_version(business.id),
+            _business_cache_fingerprint(business),
+        )
+        cached = answer_cache.get(cache_key)
+        if cached is not None:
+            cached_sources, cached_answer = cached
+            yield {"type": "sources", "sources": cached_sources}
+            yield {"type": "token", "content": cached_answer}
+            yield {"type": "done"}
+            return
+
+    if chat_history and _needs_contextualization(message):
+        # Keep only the last 2 turns (4 messages) so query rewriting stays focused on the current topic.
         rewritten = await contextualize_chain.ainvoke(
-            {"input": message, "chat_history": chat_history}
+            {"input": message, "chat_history": chat_history[-4:]}
         )
         question = rewritten.strip() or message
 
@@ -152,6 +210,7 @@ async def stream_rag(
         if business.language
         else "Reply in the same language as the question."
     )
+    answer_parts: list[str] = []
     async for token in qa_chain.astream(
         {
             "bot_name": business.bot_name,
@@ -164,5 +223,10 @@ async def stream_rag(
             "input": message,
         }
     ):
+        if cache_key is not None:
+            answer_parts.append(token)
         yield {"type": "token", "content": token}
+
+    if cache_key is not None and answer_parts:
+        answer_cache.set(cache_key, (sources, "".join(answer_parts)))
     yield {"type": "done"}

@@ -164,18 +164,6 @@ export default function AssistantSettings({ business, onSaved, onDeleted }: Prop
           </label>
         </fieldset>
 
-        <fieldset className="group">
-          <legend>Access</legend>
-          <label className="check">
-            <input type="checkbox" checked={form.allow_signup} onChange={(e) => set("allow_signup", e.target.checked)} />
-            Let people create their own chat account from the link
-          </label>
-          <p className="hint">
-            When this is off, only accounts you add on the Members tab can sign in. Chat accounts can
-            never upload or see documents.
-          </p>
-        </fieldset>
-
         {error && <p className="error" role="alert">{error}</p>}
         <div className="save-bar">
           <button className="btn" type="submit" disabled={busy}>

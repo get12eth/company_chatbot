@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -12,7 +12,15 @@ from app.auth import (
     throttle,
 )
 from app.db import Business, User, get_db
-from app.schemas import AuthResponse, LoginRequest, NewAccount, PublicBusiness, SessionOut, UserOut
+from app.schemas import (
+    AuthResponse,
+    ForgotPasswordReset,
+    LoginRequest,
+    NewAccount,
+    PublicBusiness,
+    SessionOut,
+    UserOut,
+)
 
 router = APIRouter(prefix="/api", tags=["chat page"])
 
@@ -53,10 +61,8 @@ def public_login(slug: str, body: LoginRequest, request: Request, db: Session = 
 
 @router.post("/public/{slug}/register", response_model=AuthResponse, status_code=201)
 def public_register(slug: str, body: NewAccount, db: Session = Depends(get_db)):
-    """Self sign-up for chat users. Only works when the document manager turned it on."""
+    """Self sign-up for chat users via the invited chat link."""
     business = _business_by_slug(db, slug)
-    if not business.allow_signup:
-        raise HTTPException(status_code=403, detail="Sign-up is closed. Ask the document manager for an account.")
     user = User(
         business_id=business.id,
         username=body.username,
@@ -70,6 +76,29 @@ def public_register(slug: str, body: NewAccount, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=409, detail="That username is taken.") from None
     return _response(user)
+
+
+@router.post("/public/{slug}/reset-password", status_code=204)
+def public_reset_password(
+    slug: str,
+    body: ForgotPasswordReset,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Reset a forgotten password for a chat user of this business."""
+    business = _business_by_slug(db, slug)
+    key = throttle.key(request, f"{slug}:reset", body.username)
+    throttle.check(key)
+    user = db.scalar(
+        select(User).where(User.business_id == business.id, User.username == body.username)
+    )
+    if user is None:
+        throttle.fail(key)
+        raise HTTPException(status_code=404, detail="No account found with that username.")
+    throttle.clear(key)
+    user.password_hash = hash_password(body.new_password)
+    db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/session", response_model=SessionOut)

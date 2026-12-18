@@ -6,6 +6,7 @@ from sqlalchemy import select, text
 
 from app.config import get_settings
 from app.db import Chunk, session_scope
+from app.services.cache import get_embedding_cache, normalize_question
 from app.services.llm import get_embeddings
 from app.services.reranker import rerank_documents
 
@@ -64,8 +65,13 @@ def search_chunks(business_id: str, query: str, k: int) -> list[Document]:
     if k <= 0:
         return []
 
-    vector = get_embeddings().embed_query(query)
-    check_dimension(vector)
+    embed_cache = get_embedding_cache()
+    embed_key = normalize_question(query)
+    vector = embed_cache.get(embed_key)
+    if vector is None:
+        vector = get_embeddings().embed_query(query)
+        check_dimension(vector)
+        embed_cache.set(embed_key, vector)
 
     s = get_settings()
     candidate_limit = max(k * 4, s.reranker_candidates)

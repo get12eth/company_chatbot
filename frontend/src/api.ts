@@ -75,6 +75,8 @@ export const api = {
     request<AuthResponse>("/auth/register", json("POST", { username, password, business_name }), true),
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json("POST", { username, password }), true),
+  resetManagerPassword: (username: string, new_password: string) =>
+    request<void>("/auth/reset-password", json("POST", { username, new_password }), true),
   me: () => request<User>("/auth/me"),
   deleteBusiness: () => request<void>("/auth/me", { method: "DELETE" }),
 
@@ -84,10 +86,6 @@ export const api = {
 
   // People who may use the chat (manager)
   listMembers: () => request<User[]>("/members"),
-  createMember: (username: string, password: string) =>
-    request<User>("/members", json("POST", { username, password })),
-  resetMemberPassword: (id: string, password: string) =>
-    request<void>(`/members/${id}/password`, json("PUT", { password })),
   deleteMember: (id: string) => request<void>(`/members/${id}`, { method: "DELETE" }),
 
   // Shared chat page
@@ -96,6 +94,8 @@ export const api = {
     request<AuthResponse>(`/public/${slug}/login`, json("POST", { username, password }), true),
   publicRegister: (slug: string, username: string, password: string) =>
     request<AuthResponse>(`/public/${slug}/register`, json("POST", { username, password }), true),
+  publicResetPassword: (slug: string, username: string, new_password: string) =>
+    request<void>(`/public/${slug}/reset-password`, json("POST", { username, new_password }), true),
   session: () => request<SessionInfo>("/session"),
   listConversations: () => request<ConversationSummary[]>("/conversations"),
   getConversation: (id: string) => request<Conversation>(`/conversations/${id}`),

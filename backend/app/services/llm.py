@@ -18,14 +18,15 @@ def _require(module: str, package: str):
 
 
 @lru_cache
-def get_llm(temperature: float = 0.0) -> BaseChatModel:
-    """The chat model for LLM_PROVIDER. Cached per temperature, so each business can tune it."""
+def get_llm(temperature: float = 0.0, model: str | None = None) -> BaseChatModel:
+    """The chat model for LLM_PROVIDER. Cached per (temperature, model)."""
     s = get_settings()
+    model_name = model or s.llm_model
     if s.llm_provider == "ollama":
         from langchain_ollama import ChatOllama
 
         return ChatOllama(
-            model=s.llm_model,
+            model=model_name,
             base_url=s.llm_base_url or s.ollama_base_url,
             temperature=temperature,
             num_ctx=s.ollama_num_ctx,
@@ -34,7 +35,7 @@ def get_llm(temperature: float = 0.0) -> BaseChatModel:
     if s.llm_provider == "openai":
         ChatOpenAI = _require("langchain_openai", "langchain-openai").ChatOpenAI
         return ChatOpenAI(
-            model=s.llm_model,
+            model=model_name,
             base_url=s.llm_base_url,  # None means the hosted OpenAI API
             api_key=s.llm_api_key or "not-needed",  # local servers ignore it
             temperature=temperature,
