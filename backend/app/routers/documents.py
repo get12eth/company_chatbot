@@ -6,11 +6,12 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.auth import AuthContext, require_manager
 from app.config import get_settings
-from app.schemas import DocumentInfo, UploadError, UploadResult
+from app.schemas import DocumentInfo, UploadError, UploadResult, UrlIngestRequest
 from app.services.ingestion import (
     SUPPORTED_EXTENSIONS,
     delete_document,
     ingest_file,
+    ingest_url,
     list_documents,
 )
 
@@ -66,6 +67,17 @@ async def upload_documents(
             errors.append(UploadError(filename=filename, detail=str(exc)))
 
     return UploadResult(ingested=ingested, errors=errors)
+
+
+@router.post("/url", response_model=DocumentInfo, status_code=201)
+async def upload_url(
+    body: UrlIngestRequest, ctx: AuthContext = Depends(require_manager)
+):
+    doc_id = uuid.uuid4().hex
+    try:
+        return await run_in_threadpool(ingest_url, ctx.business.id, body.url, doc_id)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.delete("/{doc_id}", status_code=204)

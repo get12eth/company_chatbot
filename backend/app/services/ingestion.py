@@ -1,6 +1,11 @@
+import csv
 from datetime import datetime, timezone
+from functools import lru_cache
+import ipaddress
 import logging
 from pathlib import Path
+import socket
+from urllib.parse import urlparse
 
 from langchain_community.document_loaders import Docx2txtLoader, PyPDFLoader, TextLoader
 from langchain_core.documents import Document
@@ -16,9 +21,223 @@ from app.services.vectorstore import check_dimension
 
 log = logging.getLogger("uvicorn.error")
 
-SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx", ".csv", ".xlsx", ".pptx"}
 BATCH_SIZE = 32
 _MD_HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3"), ("####", "h4")]
+
+
+def _format_table_rows(rows: list[list[str]], section: str | None = None) -> list[Document]:
+    cleaned_rows = [
+        [str(cell).strip() if cell is not None else "" for cell in row]
+        for row in rows
+    ]
+    cleaned_rows = [r for r in cleaned_rows if any(r)]
+    if not cleaned_rows:
+        return []
+
+    headers = cleaned_rows[0]
+    data_rows = cleaned_rows[1:] if len(cleaned_rows) > 1 else []
+    if not data_rows:
+        meta = {"section": section} if section else {}
+        return [Document(page_content=" | ".join(h for h in headers if h), metadata=meta)]
+
+    lines: list[str] = []
+    for row in data_rows:
+        pairs = []
+        for idx, val in enumerate(row):
+            if not val:
+                continue
+            col = headers[idx] if idx < len(headers) and headers[idx] else f"Column {idx + 1}"
+            pairs.append(f"{col}: {val}")
+        if pairs:
+            lines.append(" | ".join(pairs))
+
+    if not lines:
+        return []
+
+    meta = {"section": section} if section else {}
+    # Group ~12 rows per Document so table chunks stay dense and readable.
+    docs: list[Document] = []
+    for start in range(0, len(lines), 12):
+        docs.append(Document(page_content="\n".join(lines[start : start + 12]), metadata=dict(meta)))
+    return docs
+
+
+def _load_csv(path: Path) -> list[Document]:
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.reader(f))
+    return _format_table_rows(rows)
+
+
+def _load_xlsx(path: Path) -> list[Document]:
+    import openpyxl
+
+    wb = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    docs: list[Document] = []
+    try:
+        for sheet in wb.worksheets:
+            rows = [list(r) for r in sheet.iter_rows(values_only=True)]
+            docs.extend(_format_table_rows(rows, section=f"Sheet: {sheet.title}"))
+    finally:
+        wb.close()
+    return docs
+
+
+def _load_pptx(path: Path) -> list[Document]:
+    from pptx import Presentation
+
+    prs = Presentation(str(path))
+    docs: list[Document] = []
+    for idx, slide in enumerate(prs.slides, start=1):
+        title = ""
+        parts: list[str] = []
+        if slide.shapes.title and slide.shapes.title.text:
+            title = slide.shapes.title.text.strip()
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                text = "\n".join(p.text.strip() for p in shape.text_frame.paragraphs if p.text.strip())
+                if text:
+                    parts.append(text)
+            if shape.has_table:
+                for row in shape.table.rows:
+                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if cells:
+                        parts.append(" | ".join(cells))
+        if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+            notes = slide.notes_slide.notes_text_frame.text.strip()
+            if notes:
+                parts.append(f"Notes: {notes}")
+        content = "\n\n".join(parts).strip()
+        if content:
+            meta: dict = {"page": idx}
+            if title:
+                meta["section"] = title
+            docs.append(Document(page_content=content, metadata=meta))
+    return docs
+
+
+def _validate_public_url(url: str) -> str:
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Enter a valid http:// or https:// URL.")
+    host = parsed.hostname.lower()
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        raise ValueError("Local or private network URLs are not allowed.")
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve hostname: {host}") from exc
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            raise ValueError("Private or internal IP addresses are not allowed.")
+    return parsed.geturl()
+
+
+def _html_to_markdown(html: str) -> tuple[str, str]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.string.strip() if soup.title and soup.title.string else ""
+    for tag in soup(["script", "style", "noscript", "svg", "nav", "footer", "iframe"]):
+        tag.decompose()
+
+    root = soup.find("main") or soup.find("article") or soup.body or soup
+    blocks: list[str] = []
+    for el in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "tr", "pre"]):
+        text = " ".join(el.get_text(" ", strip=True).split())
+        if not text:
+            continue
+        name = el.name
+        if name == "h1":
+            blocks.append(f"# {text}")
+        elif name == "h2":
+            blocks.append(f"## {text}")
+        elif name == "h3":
+            blocks.append(f"### {text}")
+        elif name == "h4":
+            blocks.append(f"#### {text}")
+        elif name == "li":
+            blocks.append(f"- {text}")
+        elif name == "tr":
+            cells = [" ".join(c.get_text(" ", strip=True).split()) for c in el.find_all(["th", "td"])]
+            cells = [c for c in cells if c]
+            if cells:
+                blocks.append(" | ".join(cells))
+        else:
+            blocks.append(text)
+
+    if not blocks:
+        fallback = " ".join(root.get_text(" ", strip=True).split())
+        if fallback:
+            blocks.append(fallback)
+
+    return title, "\n\n".join(blocks)
+
+
+def ingest_url(business_id: str, url: str, doc_id: str) -> DocumentInfo:
+    """Fetch a public webpage, convert to clean Markdown, save a snapshot, and ingest."""
+    import httpx
+
+    clean_url = _validate_public_url(url)
+    with httpx.Client(
+        follow_redirects=True,
+        timeout=20.0,
+        headers={"User-Agent": "BusinessChatbot/1.0 (+document-indexer)"},
+    ) as client:
+        res = client.get(clean_url)
+        res.raise_for_status()
+        content_type = res.headers.get("content-type", "").lower()
+        if "text/html" not in content_type and "text/plain" not in content_type:
+            raise ValueError(f"Unsupported URL content type: {content_type or 'unknown'}")
+        raw_text = res.text
+
+    if "text/plain" in content_type:
+        title, markdown = "", raw_text.strip()
+    else:
+        title, markdown = _html_to_markdown(raw_text)
+
+    if not markdown.strip():
+        raise ValueError("No extractable text found at that URL.")
+
+    s = get_settings()
+    target_dir = s.uploads_dir / business_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    saved = target_dir / f"{doc_id}.md"
+    saved.write_text(markdown, encoding="utf-8")
+
+    label = f"{title} ({clean_url})" if title else clean_url
+    try:
+        return ingest_file(business_id, saved, doc_id, label[:255])
+    except Exception:
+        saved.unlink(missing_ok=True)
+        raise
+
+
+@lru_cache
+def _get_ocr():
+    from rapidocr_onnxruntime import RapidOCR
+
+    return RapidOCR()
+
+
+def _ocr_pdf(path: Path) -> list[Document]:
+    """Render each page of a scanned PDF and extract text via RapidOCR (ONNX on CPU)."""
+    import pymupdf
+
+    ocr = _get_ocr()
+    docs: list[Document] = []
+    with pymupdf.open(str(path)) as pdf:
+        for idx, page in enumerate(pdf, start=1):
+            pix = page.get_pixmap(dpi=200)
+            result, _ = ocr(pix.tobytes("png"))
+            if not result:
+                continue
+            lines = [item[1].strip() for item in result if len(item) >= 2 and item[1].strip()]
+            text = "\n".join(lines).strip()
+            if text:
+                docs.append(Document(page_content=text, metadata={"page": idx}))
+    return docs
 
 
 def _load_pdf(path: Path) -> list[Document]:
@@ -41,14 +260,25 @@ def _load_pdf(path: Path) -> list[Document]:
             )
         if docs:
             return docs
-    except Exception as exc:  # noqa: BLE001 - fall back to PyPDFLoader if pymupdf4llm fails
+    except Exception as exc:  # noqa: BLE001 - fall back to PyPDFLoader/OCR if pymupdf4llm fails
         log.warning("pymupdf4llm failed for %s (%s); falling back to PyPDFLoader", path.name, exc)
 
-    pages = PyPDFLoader(str(path)).load()
+    pages = [
+        p for p in PyPDFLoader(str(path)).load() if p.page_content.replace("\x00", "").strip()
+    ]
     for p in pages:
         if p.metadata.get("page") is not None:
             p.metadata["page"] = int(p.metadata["page"]) + 1  # normalize to 1-based
-    return pages
+    if pages:
+        return pages
+
+    # Scanned/image-only PDF: fall back to RapidOCR automatically.
+    try:
+        log.info("No text layer found in %s; running RapidOCR fallback", path.name)
+        return _ocr_pdf(path)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("RapidOCR fallback failed for %s: %s", path.name, exc)
+        return []
 
 
 def _load(path: Path) -> list[Document]:
@@ -57,6 +287,12 @@ def _load(path: Path) -> list[Document]:
         return _load_pdf(path)
     if ext == ".docx":
         return Docx2txtLoader(str(path)).load()
+    if ext == ".csv":
+        return _load_csv(path)
+    if ext == ".xlsx":
+        return _load_xlsx(path)
+    if ext == ".pptx":
+        return _load_pptx(path)
     docs = TextLoader(str(path), encoding="utf-8").load()
     if ext == ".md":
         for d in docs:

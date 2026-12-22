@@ -2,6 +2,8 @@ import base64
 import hashlib
 import hmac
 import os
+import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -50,6 +52,32 @@ def check_credentials(user: User | None, password: str) -> bool:
     return verify_password(password, user.password_hash)
 
 
+_RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def generate_recovery_code() -> str:
+    """Generate a high-entropy, human-readable 16-char recovery code (XXXX-XXXX-XXXX-XXXX)."""
+    raw = "".join(secrets.choice(_RECOVERY_ALPHABET) for _ in range(16))
+    return "-".join(raw[i : i + 4] for i in range(0, 16, 4))
+
+
+def normalize_recovery_code(code: str) -> str:
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
+def hash_recovery_code(code: str) -> str:
+    return hash_password(normalize_recovery_code(code))
+
+
+def check_recovery_code(user: User | None, code: str) -> bool:
+    """Constant-time recovery code verification (prevents username enumeration)."""
+    normalized = normalize_recovery_code(code)
+    if user is None or not user.recovery_code_hash:
+        verify_password(normalized, _dummy_hash())
+        return False
+    return verify_password(normalized, user.recovery_code_hash)
+
+
 def create_access_token(user_id: str) -> str:
     s = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(minutes=s.jwt_expire_minutes)
@@ -89,6 +117,48 @@ class LoginThrottle:
 
 
 throttle = LoginThrottle()
+
+
+class ChatRateLimiter:
+    """Thread-safe sliding-window rate limiter per user and per client IP for /api/chat."""
+
+    def __init__(self) -> None:
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def _client_ip(self, request: Request) -> str:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+        return request.client.host if request.client else "unknown"
+
+    def check(self, request: Request, user_id: str) -> None:
+        s = get_settings()
+        limit = s.chat_rate_limit_requests
+        window = s.chat_rate_limit_window_seconds
+        if limit <= 0 or window <= 0:
+            return
+
+        now = time.monotonic()
+        keys = (f"user:{user_id}", f"ip:{self._client_ip(request)}")
+        with self._lock:
+            for key in keys:
+                bucket = self._hits[key]
+                while bucket and now - bucket[0] >= window:
+                    bucket.popleft()
+                if len(bucket) >= limit:
+                    retry_after = max(1, int(window - (now - bucket[0])) + 1)
+                    raise HTTPException(
+                        status_code=429,
+                        detail=f"Rate limit exceeded ({limit} requests per {window}s). "
+                        f"Please wait {retry_after}s before trying again.",
+                        headers={"Retry-After": str(retry_after)},
+                    )
+            for key in keys:
+                self._hits[key].append(now)
+
+
+chat_rate_limiter = ChatRateLimiter()
 
 
 class AuthContext(BaseModel):

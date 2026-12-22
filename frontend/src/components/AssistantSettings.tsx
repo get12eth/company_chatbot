@@ -72,7 +72,7 @@ export default function AssistantSettings({ business, onSaved, onDeleted }: Prop
 
   return (
     <section className="panel scroll">
-      <ShareLink slug={business.slug} />
+      <ShareLink slug={business.slug} accentColor={form.accent_color} botName={form.bot_name} />
 
       <form className="settings" onSubmit={submit}>
         <fieldset className="group">

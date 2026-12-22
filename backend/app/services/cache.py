@@ -77,7 +77,7 @@ def normalize_question(text: str) -> str:
 
 
 _embedding_cache: TTLLRUCache[str, list[float]] | None = None
-_answer_cache: TTLLRUCache[tuple, tuple[list[dict], str]] | None = None
+_answer_cache: TTLLRUCache[tuple, tuple[list[dict], str, list[str]]] | None = None
 
 
 def get_embedding_cache() -> TTLLRUCache[str, list[float]]:
@@ -88,7 +88,7 @@ def get_embedding_cache() -> TTLLRUCache[str, list[float]]:
     return _embedding_cache
 
 
-def get_answer_cache() -> TTLLRUCache[tuple, tuple[list[dict], str]]:
+def get_answer_cache() -> TTLLRUCache[tuple, tuple[list[dict], str, list[str]]]:
     global _answer_cache
     if _answer_cache is None:
         s = get_settings()

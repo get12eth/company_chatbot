@@ -8,7 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.config import DEFAULT_JWT_SECRET, get_settings
 from app.db import init_db, session_scope
-from app.routers import auth, business, chat, documents, members, public
+from app.routers import auth, business, chat, documents, evals, feedback, members, public
 
 log = logging.getLogger("uvicorn.error")
 
@@ -32,7 +32,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for r in (auth, business, members, documents, public, chat):
+for r in (auth, business, members, documents, feedback, evals, public, chat):
     app.include_router(r.router)
 
 
@@ -44,7 +44,6 @@ def health():
         "llm": {"provider": s.llm_provider, "model": s.llm_model},
         "embeddings": {"provider": s.embedding_provider, "model": s.embedding_model, "dim": s.embedding_dim},
     }
-
 
 @app.get("/api/ready")
 def readiness(response: Response):

@@ -6,13 +6,17 @@ import AssistantSettings from "./AssistantSettings";
 import AuthPage from "./AuthPage";
 import ConversationChat from "./ConversationChat";
 import DocumentsPanel from "./DocumentsPanel";
+import EvalPanel from "./EvalPanel";
+import FeedbackPanel from "./FeedbackPanel";
 import MembersPanel from "./MembersPanel";
 
-type Tab = "documents" | "assistant" | "members" | "chat";
+type Tab = "documents" | "assistant" | "members" | "feedback" | "evals" | "chat";
 const TABS: { id: Tab; label: string }[] = [
   { id: "documents", label: "Documents" },
   { id: "assistant", label: "Assistant" },
   { id: "members", label: "Members" },
+  { id: "feedback", label: "Feedback" },
+  { id: "evals", label: "Evaluation" },
   { id: "chat", label: "Test chat" },
 ];
 
@@ -107,6 +111,8 @@ export default function ManagerApp() {
           <AssistantSettings business={business} onSaved={setBusiness} onDeleted={signOut} />
         )}
         {tab === "members" && <MembersPanel />}
+        {tab === "feedback" && <FeedbackPanel />}
+        {tab === "evals" && <EvalPanel />}
         {tab === "chat" && (
           <ConversationChat
             branding={business}

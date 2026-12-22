@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, setUnauthorizedHandler, tokenStore } from "../api";
-import { brandStyle } from "../brand";
+import { brandStyle, copyText } from "../brand";
 import type { PublicBusiness, User } from "../types";
 import ConversationChat from "./ConversationChat";
 
@@ -9,6 +9,10 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
+  const [pendingUser, setPendingUser] = useState<User | null>(null);
+  const [issuedCode, setIssuedCode] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -19,6 +23,7 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
     setNotice(null);
     setPassword("");
     setConfirmPassword("");
+    setRecoveryCode("");
   }
 
   async function submit(e: FormEvent) {
@@ -32,11 +37,12 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
     setBusy(true);
     try {
       if (mode === "reset") {
-        await api.publicResetPassword(info.slug, username, password);
-        setMode("login");
+        const res = await api.publicResetPassword(info.slug, username, recoveryCode, password);
+        setIssuedCode(res.recovery_code);
+        setPendingUser(null);
         setPassword("");
         setConfirmPassword("");
-        setNotice("Password updated. Sign in with your new password.");
+        setRecoveryCode("");
         setBusy(false);
         return;
       }
@@ -45,11 +51,68 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
           ? await api.publicLogin(info.slug, username, password)
           : await api.publicRegister(info.slug, username, password);
       tokenStore.set(res.access_token);
+      if (mode === "register" && res.recovery_code) {
+        setPendingUser(res.user);
+        setIssuedCode(res.recovery_code);
+        setBusy(false);
+        return;
+      }
       onAuthed(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
       setBusy(false);
     }
+  }
+
+  if (issuedCode) {
+    return (
+      <div className="login-page">
+        <div className="auth-card" role="status">
+          <h1>{info.bot_name}</h1>
+          <p className="hint">{info.name}</p>
+          <h2>Save your recovery code</h2>
+          <p className="hint">
+            {pendingUser
+              ? "Save this one-time code somewhere safe. You will need it if you ever forget your password. It will not be shown again."
+              : "Your password was updated and a new recovery code was issued. Save it before signing in."}
+          </p>
+          <div className="cred-card">
+            <pre>{issuedCode}</pre>
+          </div>
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-ghost grow"
+              onClick={() => {
+                void copyText(issuedCode).then((ok) => {
+                  if (ok) {
+                    setCopiedCode(true);
+                    window.setTimeout(() => setCopiedCode(false), 1800);
+                  }
+                });
+              }}
+            >
+              {copiedCode ? "Copied" : "Copy code"}
+            </button>
+            <button
+              type="button"
+              className="btn grow"
+              onClick={() => {
+                if (pendingUser) {
+                  onAuthed(pendingUser);
+                } else {
+                  setIssuedCode(null);
+                  setMode("login");
+                  setNotice("Password updated. Sign in with your new password.");
+                }
+              }}
+            >
+              {pendingUser ? "I saved it — continue" : "Back to sign in"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -68,6 +131,18 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
           <span>Username</span>
           <input value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus autoComplete="username" />
         </label>
+        {mode === "reset" && (
+          <label className="field">
+            <span>Recovery code</span>
+            <input
+              value={recoveryCode}
+              onChange={(e) => setRecoveryCode(e.target.value)}
+              required
+              placeholder="XXXX-XXXX-XXXX-XXXX"
+              autoComplete="off"
+            />
+          </label>
+        )}
         <label className="field">
           <span>{mode === "reset" ? "New password" : "Password"}</span>
           <input

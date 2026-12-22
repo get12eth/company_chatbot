@@ -1,3 +1,4 @@
+from pathlib import Path
 import uuid
 from datetime import datetime, timezone
 from typing import Iterator
@@ -86,6 +87,7 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(32))
     role: Mapped[str] = mapped_column(String(10), default="member")
     password_hash: Mapped[str] = mapped_column(String(255))
+    recovery_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     business: Mapped[Business] = relationship(back_populates="users")
@@ -141,45 +143,64 @@ class Chunk(Base):
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
+class Feedback(Base):
+    """User ratings (thumbs up/down) and automatically logged unanswered questions."""
+
+    __tablename__ = "feedback"
+    __table_args__ = (
+        Index("ix_feedback_business_rating", "business_id", "rating"),
+        Index("ix_feedback_business_updated", "business_id", "updated_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    business_id: Mapped[str] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    message_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text)
+    rating: Mapped[str] = mapped_column(String(16), index=True)  # "up" | "down" | "unanswered"
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
+
+
+class EvalCase(Base):
+    """Saved Q&A test case for verifying RAG accuracy after model, chunking, or prompt changes."""
+
+    __tablename__ = "eval_cases"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=_id)
+    business_id: Mapped[str] = mapped_column(
+        ForeignKey("businesses.id", ondelete="CASCADE"), index=True
+    )
+    question: Mapped[str] = mapped_column(Text)
+    expected_answer: Mapped[str] = mapped_column(Text)
+    expected_source: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
 _engine = None
 _SessionLocal: sessionmaker[Session] | None = None
 
 
 def init_db() -> None:
-    """Creates the engine and any missing tables. Use Alembic once the schema starts changing."""
+    """Creates the SQLAlchemy engine and applies pending Alembic migrations."""
     global _engine, _SessionLocal
     _engine = create_engine(get_settings().database_url, pool_pre_ping=True)
     _SessionLocal = sessionmaker(_engine, expire_on_commit=False)
-    with _engine.begin() as conn:
-        # Needs the pgvector extension (the docker-compose image includes it).
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
-    Base.metadata.create_all(_engine)
-    # Upgrade existing chunks tables that predate hybrid search.
-    with _engine.begin() as conn:
-        conn.execute(
-            text(
-                "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS content_tsv tsvector "
-                "GENERATED ALWAYS AS (to_tsvector('simple', coalesce(content, ''))) STORED"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_chunks_content_tsv "
-                "ON chunks USING gin (content_tsv)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_chunks_business_doc "
-                "ON chunks (business_id, doc_id)"
-            )
-        )
-        conn.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_chunks_embedding_hnsw "
-                "ON chunks USING hnsw (embedding vector_cosine_ops)"
-            )
-        )
+
+    from alembic import command
+    from alembic.config import Config
+
+    backend_dir = Path(__file__).resolve().parent.parent
+    alembic_cfg = Config(str(backend_dir / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    alembic_cfg.attributes["configure_logger"] = False
+    with _engine.connect() as conn:
+        alembic_cfg.attributes["connection"] = conn
+        command.upgrade(alembic_cfg, "head")
 
 
 def session_scope() -> Session:

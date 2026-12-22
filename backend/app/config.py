@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     answer_cache_size: int = 256
     answer_cache_ttl_seconds: int = 600
 
+    # Per-user / per-IP rate limiting on /api/chat (set requests to 0 to disable).
+    chat_rate_limit_requests: int = 5
+    chat_rate_limit_window_seconds: int = 60
+
     data_dir: Path = Path("./data")
     chunk_size: int = 600
     chunk_overlap: int = 100

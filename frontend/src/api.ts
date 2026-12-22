@@ -6,6 +6,9 @@ import type {
   Conversation,
   ConversationSummary,
   DocInfo,
+  EvalCase,
+  EvalRun,
+  FeedbackSummary,
   PublicBusiness,
   SessionInfo,
   Source,
@@ -75,8 +78,12 @@ export const api = {
     request<AuthResponse>("/auth/register", json("POST", { username, password, business_name }), true),
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json("POST", { username, password }), true),
-  resetManagerPassword: (username: string, new_password: string) =>
-    request<void>("/auth/reset-password", json("POST", { username, new_password }), true),
+  resetManagerPassword: (username: string, recovery_code: string, new_password: string) =>
+    request<{ recovery_code: string }>(
+      "/auth/reset-password",
+      json("POST", { username, recovery_code, new_password }),
+      true,
+    ),
   me: () => request<User>("/auth/me"),
   deleteBusiness: () => request<void>("/auth/me", { method: "DELETE" }),
 
@@ -94,8 +101,12 @@ export const api = {
     request<AuthResponse>(`/public/${slug}/login`, json("POST", { username, password }), true),
   publicRegister: (slug: string, username: string, password: string) =>
     request<AuthResponse>(`/public/${slug}/register`, json("POST", { username, password }), true),
-  publicResetPassword: (slug: string, username: string, new_password: string) =>
-    request<void>(`/public/${slug}/reset-password`, json("POST", { username, new_password }), true),
+  publicResetPassword: (slug: string, username: string, recovery_code: string, new_password: string) =>
+    request<{ recovery_code: string }>(
+      `/public/${slug}/reset-password`,
+      json("POST", { username, recovery_code, new_password }),
+      true,
+    ),
   session: () => request<SessionInfo>("/session"),
   listConversations: () => request<ConversationSummary[]>("/conversations"),
   getConversation: (id: string) => request<Conversation>(`/conversations/${id}`),
@@ -113,18 +124,39 @@ export const api = {
     files.forEach((f) => form.append("files", f));
     return request<UploadResult>("/documents", { method: "POST", body: form });
   },
+  ingestUrl: (url: string) => request<DocInfo>("/documents/url", json("POST", { url })),
   deleteDocument: (docId: string) => request<void>(`/documents/${docId}`, { method: "DELETE" }),
+
+  // Feedback & analytics
+  submitFeedback: (payload: {
+    conversation_id?: string | null;
+    message_index?: number;
+    question: string;
+    answer: string;
+    rating: "up" | "down";
+  }) => request<void>("/feedback", json("POST", payload)),
+  getFeedback: () => request<FeedbackSummary>("/feedback"),
+  deleteFeedback: (id: string) => request<void>(`/feedback/${id}`, { method: "DELETE" }),
+
+  // Evaluation suite (manager)
+  listEvals: () => request<EvalCase[]>("/evals"),
+  createEval: (question: string, expected_answer: string, expected_source = "") =>
+    request<EvalCase>("/evals", json("POST", { question, expected_answer, expected_source })),
+  deleteEval: (id: string) => request<void>(`/evals/${id}`, { method: "DELETE" }),
+  runEvals: () => request<EvalRun>("/evals/run", { method: "POST" }),
 };
 
 export interface ChatHandlers {
   onSources: (sources: Source[]) => void;
   onToken: (token: string) => void;
+  onFollowups?: (questions: string[]) => void;
   onError: (message: string) => void;
 }
 
 type StreamEvent =
   | { type: "sources"; sources: Source[] }
   | { type: "token"; content: string }
+  | { type: "followups"; questions: string[] }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -160,6 +192,7 @@ export async function streamChat(
     const event = JSON.parse(line) as StreamEvent;
     if (event.type === "sources") handlers.onSources(event.sources);
     else if (event.type === "token") handlers.onToken(event.content);
+    else if (event.type === "followups") handlers.onFollowups?.(event.questions);
     else if (event.type === "error") handlers.onError(event.message);
   };
 

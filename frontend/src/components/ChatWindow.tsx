@@ -2,7 +2,35 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import ReactMarkdown from "react-markdown";
 import { api, streamChat } from "../api";
 import { copyText } from "../brand";
-import type { Branding, ChatMessage, ConversationSummary } from "../types";
+import { exportChatAsMarkdown, exportChatAsPdf } from "../exportChat";
+import type { Branding, ChatMessage, ConversationSummary, Source } from "../types";
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<{
+    isFinal: boolean;
+    0: { transcript: string };
+  }>;
+}
+
+interface SpeechRecognitionLike {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
+  const w = window as unknown as {
+    SpeechRecognition?: new () => SpeechRecognitionLike;
+    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 interface Props {
   branding: Branding;
@@ -61,6 +89,12 @@ export default function ChatWindow({
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [previewSource, setPreviewSource] = useState<Source | null>(null);
+  const [copiedSource, setCopiedSource] = useState(false);
+  const [listening, setListening] = useState(false);
+  const speechSupported = getSpeechRecognitionCtor() !== null;
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechPrefixRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -68,7 +102,10 @@ export default function ChatWindow({
   const editInputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    recognitionRef.current?.stop();
+  }, []);
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
@@ -100,6 +137,14 @@ export default function ChatWindow({
     window.addEventListener("click", close);
     return () => window.removeEventListener("click", close);
   }, [plusMenuOpen]);
+  useEffect(() => {
+    if (!previewSource) return;
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPreviewSource(null);
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [previewSource]);
 
   async function handleFileUpload(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -140,7 +185,48 @@ export default function ChatWindow({
       ? `Couldn't get an answer: ${message}. Check that the model server is running and both models are available.`
       : "Sorry, I couldn't answer that just now. Please try again in a moment.";
 
+  function toggleVoiceInput() {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    const recognition = new Ctor();
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.lang = navigator.language || "en-US";
+    speechPrefixRef.current = input.trim();
+
+    recognition.onresult = (event) => {
+      let transcript = "";
+      for (let i = 0; i < event.results.length; i++) {
+        transcript += event.results[i][0].transcript;
+      }
+      const prefix = speechPrefixRef.current;
+      setInput(prefix ? `${prefix} ${transcript.trim()}` : transcript.trim());
+    };
+    recognition.onerror = () => {
+      setListening(false);
+      recognitionRef.current = null;
+    };
+    recognition.onend = () => {
+      setListening(false);
+      recognitionRef.current = null;
+    };
+
+    recognitionRef.current = recognition;
+    setListening(true);
+    recognition.start();
+  }
+
   async function send(override?: string, replaceIndex?: number) {
+    if (listening) {
+      recognitionRef.current?.stop();
+      setListening(false);
+    }
     const text = (override ?? input).trim();
     if (!text || busy) return;
 
@@ -173,6 +259,7 @@ export default function ChatWindow({
         {
           onSources: (sources) => patchLast((m) => ({ ...m, sources })),
           onToken: (token) => patchLast((m) => ({ ...m, content: m.content + token })),
+          onFollowups: (followups) => patchLast((m) => ({ ...m, followups })),
           onError: (message) => patchLast((m) => ({ ...m, error: true, content: failure(message) })),
         },
         controller.signal,
@@ -198,6 +285,27 @@ export default function ChatWindow({
     if (await copyText(content)) {
       setCopiedIndex(index);
       window.setTimeout(() => setCopiedIndex(null), 1800);
+    }
+  }
+
+  async function rateMessage(index: number, rating: "up" | "down") {
+    const answerMsg = messages[index];
+    const questionMsg = messages[index - 1];
+    if (!answerMsg || answerMsg.role !== "assistant" || !answerMsg.content) return;
+    const question = questionMsg?.role === "user" ? questionMsg.content : "(unknown question)";
+    onMessages((prev) =>
+      prev.map((m, idx) => (idx === index ? { ...m, rating } : m)),
+    );
+    try {
+      await api.submitFeedback({
+        conversation_id: conversationId,
+        message_index: index,
+        question,
+        answer: answerMsg.content,
+        rating,
+      });
+    } catch {
+      /* keep UI responsive even if network hiccups */
     }
   }
 
@@ -364,14 +472,23 @@ export default function ChatWindow({
                         </summary>
                         <div className="source-cards">
                           {m.sources.map((s, j) => (
-                            <div className="source-card" key={j}>
+                            <button
+                              type="button"
+                              className="source-card"
+                              key={j}
+                              onClick={() => {
+                                setCopiedSource(false);
+                                setPreviewSource(s);
+                              }}
+                              title={`Preview ${s.filename}${s.page != null ? `, page ${s.page}` : ""}`}
+                            >
                               <div className="source-card-head">
                                 <span className="source-index">{j + 1}</span>
                                 <span className="source-file">{s.filename}</span>
                                 {s.page != null && <span className="source-page">p. {s.page}</span>}
                               </div>
                               <p className="source-snippet">{s.snippet}</p>
-                            </div>
+                            </button>
                           ))}
                         </div>
                       </details>
@@ -393,24 +510,48 @@ export default function ChatWindow({
                             <span>Retry</span>
                           </button>
                         ) : (
-                          <button
-                            className="message-action"
-                            onClick={() => void copyMessage(i, m.content)}
-                            aria-label="Copy response"
-                            title="Copy response"
-                          >
-                            {copiedIndex === i ? (
-                              <span className="copied-label">Copied</span>
-                            ) : (
-                              <>
-                                <svg viewBox="0 0 16 16" aria-hidden="true">
-                                  <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
-                                  <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
-                                </svg>
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
+                          <>
+                            <button
+                              className="message-action"
+                              onClick={() => void copyMessage(i, m.content)}
+                              aria-label="Copy response"
+                              title="Copy response"
+                            >
+                              {copiedIndex === i ? (
+                                <span className="copied-label">Copied</span>
+                              ) : (
+                                <>
+                                  <svg viewBox="0 0 16 16" aria-hidden="true">
+                                    <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
+                                    <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
+                                  </svg>
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              className={`message-action${m.rating === "up" ? " is-rated-up" : ""}`}
+                              onClick={() => void rateMessage(i, "up")}
+                              aria-label="Good response"
+                              aria-pressed={m.rating === "up"}
+                              title="Good response"
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M5.5 7.2 8 2.5a1.5 1.5 0 0 1 2.4 1.6L9.7 6.5h3.1a1.4 1.4 0 0 1 1.3 1.8l-1 4.2a1.5 1.5 0 0 1-1.4 1.1H5.5m0-6.4v6.4m0-6.4H3a1 1 0 0 0-1 1v4.4a1 1 0 0 0 1 1h2.5" />
+                              </svg>
+                            </button>
+                            <button
+                              className={`message-action${m.rating === "down" ? " is-rated-down" : ""}`}
+                              onClick={() => void rateMessage(i, "down")}
+                              aria-label="Poor response"
+                              aria-pressed={m.rating === "down"}
+                              title="Poor response"
+                            >
+                              <svg viewBox="0 0 16 16" aria-hidden="true">
+                                <path d="M10.5 8.8 8 13.5a1.5 1.5 0 0 1-2.4-1.6l.7-2.4H3.2a1.4 1.4 0 0 1-1.3-1.8l1-4.2a1.5 1.5 0 0 1 1.4-1.1h6.2m0 6.4V2.4m0 6.4H13a1 1 0 0 0 1-1V3.4a1 1 0 0 0-1-1h-2.5" />
+                              </svg>
+                            </button>
+                          </>
                         )}
                         {!m.error && isLast && previousMessage?.role === "user" && (
                           <button
@@ -424,6 +565,24 @@ export default function ChatWindow({
                             <span>Regenerate</span>
                           </button>
                         )}
+                      </div>
+                    )}
+                    {isLast && !busy && !m.error && m.followups && m.followups.length > 0 && (
+                      <div className="followups" aria-label="Suggested follow-up questions">
+                        <span className="followups-label">Related</span>
+                        <div className="followups-list">
+                          {m.followups.map((q) => (
+                            <button
+                              key={q}
+                              type="button"
+                              className="followup-chip"
+                              onClick={() => void send(q)}
+                            >
+                              <span>{q}</span>
+                              <span className="followup-arrow" aria-hidden="true">→</span>
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -505,26 +664,59 @@ export default function ChatWindow({
                     </button>
                   )}
                   {messages.length > 0 && (
-                    <button
-                      type="button"
-                      className="chat-popover-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setPlusMenuOpen(false);
-                        const transcript = messages
-                          .map((m) => `${m.role === "user" ? "You" : branding.bot_name}: ${m.content}`)
-                          .join("\n\n");
-                        void copyText(transcript);
-                        setUploadStatus("Conversation copied to clipboard.");
-                        window.setTimeout(() => setUploadStatus(null), 2500);
-                      }}
-                    >
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
-                        <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
-                      </svg>
-                      <span>Copy conversation</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="chat-popover-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          const title = messages.find((m) => m.role === "user")?.content.slice(0, 80) || branding.bot_name;
+                          exportChatAsMarkdown(title, branding.bot_name, messages);
+                        }}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M8 2.5v7.5M5 7.5 8 10.5l3-3M2.5 12.5h11" />
+                        </svg>
+                        <span>Export Markdown</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-popover-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          const title = messages.find((m) => m.role === "user")?.content.slice(0, 80) || branding.bot_name;
+                          exportChatAsPdf(title, branding.bot_name, messages);
+                        }}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M3.5 2.5h6l3 3v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+                          <path d="M9.5 2.5v3h3" />
+                        </svg>
+                        <span>Export PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-popover-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setPlusMenuOpen(false);
+                          const transcript = messages
+                            .map((m) => `${m.role === "user" ? "You" : branding.bot_name}: ${m.content}`)
+                            .join("\n\n");
+                          void copyText(transcript);
+                          setUploadStatus("Conversation copied to clipboard.");
+                          window.setTimeout(() => setUploadStatus(null), 2500);
+                        }}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <rect x="5.5" y="1.5" width="9" height="10" rx="1.5" />
+                          <path d="M10.5 12.5v1a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h1" />
+                        </svg>
+                        <span>Copy conversation</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -533,7 +725,7 @@ export default function ChatWindow({
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.txt,.md,.docx"
+                  accept=".pdf,.txt,.md,.docx,.csv,.xlsx,.pptx"
                   style={{ display: "none" }}
                   onChange={(e) => void handleFileUpload(e.target.files)}
                 />
@@ -545,9 +737,24 @@ export default function ChatWindow({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
-              placeholder={`Ask ${branding.bot_name}…`}
+              placeholder={listening ? "Listening…" : `Ask ${branding.bot_name}…`}
               aria-label="Your question"
             />
+            {speechSupported && !busy && (
+              <button
+                type="button"
+                className={`composer-mic-btn${listening ? " is-listening" : ""}`}
+                onClick={toggleVoiceInput}
+                aria-label={listening ? "Stop voice input" : "Start voice input"}
+                aria-pressed={listening}
+                title={listening ? "Stop listening" : "Voice input"}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <rect x="5.5" y="1.8" width="5" height="7.6" rx="2.5" />
+                  <path d="M3.2 7.8a4.8 4.8 0 0 0 9.6 0M8 12.6v2M5.6 14.6h4.8" />
+                </svg>
+              </button>
+            )}
             {busy ? (
               <button
                 className="btn composer-stop"
@@ -577,6 +784,68 @@ export default function ChatWindow({
           </div>
         </div>
       </div>
+
+      {previewSource && (
+        <div
+          className="source-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Source preview: ${previewSource.filename}`}
+          onClick={() => setPreviewSource(null)}
+        >
+          <aside className="source-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="source-drawer-head">
+              <div className="source-drawer-title">
+                <span className="eyebrow">Cited passage</span>
+                <h3>{previewSource.filename}</h3>
+                {previewSource.page != null && (
+                  <span className="source-page">Page {previewSource.page}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="sidebar-toggle-btn"
+                onClick={() => setPreviewSource(null)}
+                aria-label="Close source preview"
+                title="Close"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                </svg>
+              </button>
+            </div>
+            <div className="source-drawer-body">
+              <div className="source-excerpt-highlight">
+                {previewSource.content || previewSource.snippet}
+              </div>
+            </div>
+            <div className="source-drawer-foot">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  const text = previewSource.content || previewSource.snippet;
+                  void copyText(text).then((ok) => {
+                    if (ok) {
+                      setCopiedSource(true);
+                      window.setTimeout(() => setCopiedSource(false), 1800);
+                    }
+                  });
+                }}
+              >
+                {copiedSource ? "Copied" : "Copy excerpt"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setPreviewSource(null)}
+              >
+                Done
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
     </section>
   );
 }

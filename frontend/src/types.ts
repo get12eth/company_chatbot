@@ -11,6 +11,7 @@ export interface AuthResponse {
   access_token: string;
   token_type: string;
   user: User;
+  recovery_code?: string | null;
 }
 
 /** What the shared chat page may know about an assistant. */
@@ -71,14 +72,64 @@ export interface UploadResult {
 export interface Source {
   filename: string;
   page: number | null;
+  chunk?: number | null;
   snippet: string;
+  content?: string | null;
 }
 
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   sources?: Source[];
+  followups?: string[];
   error?: boolean;
+  rating?: "up" | "down";
+}
+
+export interface FeedbackItem {
+  id: string;
+  username: string;
+  question: string;
+  answer: string;
+  rating: "up" | "down" | "unanswered";
+  created_at: string;
+}
+
+export interface FeedbackSummary {
+  total_up: number;
+  total_down: number;
+  total_unanswered: number;
+  items: FeedbackItem[];
+}
+
+export interface EvalCase {
+  id: string;
+  question: string;
+  expected_answer: string;
+  expected_source: string;
+  created_at: string;
+}
+
+export interface EvalCaseResult {
+  id: string;
+  question: string;
+  expected_answer: string;
+  expected_source: string;
+  actual_answer: string;
+  retrieved_sources: string[];
+  answer_score: number;
+  source_hit: boolean | null;
+  passed: boolean;
+  latency_ms: number;
+}
+
+export interface EvalRun {
+  total: number;
+  passed: number;
+  pass_rate: number;
+  source_recall: number | null;
+  avg_latency_ms: number;
+  results: EvalCaseResult[];
 }
 
 export interface ConversationSummary {

@@ -43,12 +43,17 @@ class PasswordReset(BaseModel):
 
 class ForgotPasswordReset(BaseModel):
     username: str = Field(min_length=1, max_length=64)
+    recovery_code: str = Field(min_length=8, max_length=64)
     new_password: str = Field(min_length=8, max_length=128)
 
     @field_validator("username")
     @classmethod
     def _lower(cls, v: str) -> str:
         return v.strip().lower()
+
+
+class ResetPasswordResponse(BaseModel):
+    recovery_code: str
 
 
 class UserOut(BaseModel):
@@ -63,6 +68,7 @@ class AuthResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserOut
+    recovery_code: str | None = None
 
 
 class BusinessSettings(BaseModel):
@@ -137,17 +143,25 @@ class UploadResult(BaseModel):
     errors: list[UploadError]
 
 
+class UrlIngestRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+
+
 class SourceInfo(BaseModel):
     filename: str
     page: int | None = None
+    chunk: int | None = None
     snippet: str
+    content: str | None = None
 
 
 class HistoryMessage(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     sources: list[SourceInfo] | None = None
+    followups: list[str] | None = None
     error: bool = False
+    rating: Literal["up", "down"] | None = None
 
 
 class ConversationCreate(BaseModel):
@@ -170,3 +184,64 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[HistoryMessage] = []
     conversation_id: str | None = None
+
+
+class FeedbackSubmit(BaseModel):
+    conversation_id: str | None = None
+    message_index: int | None = Field(default=None, ge=0)
+    question: str = Field(min_length=1, max_length=4000)
+    answer: str = Field(min_length=1, max_length=20000)
+    rating: Literal["up", "down"]
+
+
+class FeedbackItemOut(BaseModel):
+    id: str
+    username: str
+    question: str
+    answer: str
+    rating: Literal["up", "down", "unanswered"]
+    created_at: datetime
+
+
+class FeedbackSummaryOut(BaseModel):
+    total_up: int
+    total_down: int
+    total_unanswered: int
+    items: list[FeedbackItemOut]
+
+
+class EvalCaseCreate(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    expected_answer: str = Field(min_length=1, max_length=4000)
+    expected_source: str = Field(default="", max_length=255)
+
+
+class EvalCaseOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    question: str
+    expected_answer: str
+    expected_source: str
+    created_at: datetime
+
+
+class EvalCaseResult(BaseModel):
+    id: str
+    question: str
+    expected_answer: str
+    expected_source: str
+    actual_answer: str
+    retrieved_sources: list[str]
+    answer_score: float
+    source_hit: bool | None
+    passed: bool
+    latency_ms: int
+
+
+class EvalRunOut(BaseModel):
+    total: int
+    passed: int
+    pass_rate: float
+    source_recall: float | None
+    avg_latency_ms: int
+    results: list[EvalCaseResult]

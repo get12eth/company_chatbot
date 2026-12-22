@@ -89,6 +89,66 @@ qa_prompt = ChatPromptTemplate.from_messages(
     ]
 )
 
+followup_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Suggest 3 short, specific follow-up questions a user might naturally ask next "
+            "based on the user's question and the assistant's answer. "
+            "{language_rule} "
+            "Return ONLY the 3 questions, one per line, with no numbering, bullets, or extra text.",
+        ),
+        ("human", "Question: {question}\n\nAnswer: {answer}"),
+    ]
+)
+followup_chain = (
+    followup_prompt
+    | get_llm(0.3, get_settings().contextualize_llm_model)
+    | StrOutputParser()
+)
+
+title_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "Generate a concise 3 to 5 word title for this conversation based on the user's "
+            "question and the assistant's answer. Use the same language as the question. "
+            "Return ONLY the title with no quotes, markdown, or trailing punctuation.",
+        ),
+        ("human", "Question: {question}\n\nAnswer: {answer}"),
+    ]
+)
+title_chain = (
+    title_prompt
+    | get_llm(0.2, get_settings().contextualize_llm_model)
+    | StrOutputParser()
+)
+
+
+async def generate_chat_title(question: str, answer: str) -> str | None:
+    """Best-effort 3-5 word title for a new conversation."""
+    try:
+        raw = await title_chain.ainvoke(
+            {"question": question[:500], "answer": answer[:800]}
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    line = next((ln.strip() for ln in raw.splitlines() if ln.strip()), "")
+    cleaned = re.sub(r"^(?:title\s*:\s*)", "", line, flags=re.IGNORECASE)
+    cleaned = cleaned.strip(" \"'`*#_").rstrip(".!?:;")
+    return cleaned[:80] if len(cleaned) >= 2 else None
+
+
+def _parse_followups(raw: str) -> list[str]:
+    questions: list[str] = []
+    for line in raw.splitlines():
+        cleaned = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line).strip().strip("\"'")
+        if len(cleaned) >= 8 and cleaned not in questions:
+            questions.append(cleaned[:140])
+        if len(questions) == 3:
+            break
+    return questions
+
 DEFAULT_FALLBACK = (
     "I couldn't find anything relevant in our documents. "
     "Try rephrasing your question, or ask the document manager to add the relevant files."
@@ -138,7 +198,9 @@ def _source(doc) -> dict[str, Any]:
     return {
         "filename": doc.metadata.get("filename", "unknown"),
         "page": doc.metadata.get("page"),
+        "chunk": doc.metadata.get("chunk"),
         "snippet": snippet[:240] + ("…" if len(snippet) > 240 else ""),
+        "content": doc.page_content,
     }
 
 
@@ -180,9 +242,11 @@ async def stream_rag(
         )
         cached = answer_cache.get(cache_key)
         if cached is not None:
-            cached_sources, cached_answer = cached
+            cached_sources, cached_answer, cached_followups = cached
             yield {"type": "sources", "sources": cached_sources}
             yield {"type": "token", "content": cached_answer}
+            if cached_followups:
+                yield {"type": "followups", "questions": cached_followups}
             yield {"type": "done"}
             return
 
@@ -201,7 +265,7 @@ async def stream_rag(
 
     if not docs:
         yield {"type": "token", "content": business.fallback_message or DEFAULT_FALLBACK}
-        yield {"type": "done"}
+        yield {"type": "done", "unanswered": True}
         return
 
     qa_chain = qa_prompt | get_llm(business.temperature) | StrOutputParser()
@@ -223,10 +287,26 @@ async def stream_rag(
             "input": message,
         }
     ):
-        if cache_key is not None:
-            answer_parts.append(token)
+        answer_parts.append(token)
         yield {"type": "token", "content": token}
 
-    if cache_key is not None and answer_parts:
-        answer_cache.set(cache_key, (sources, "".join(answer_parts)))
+    full_answer = "".join(answer_parts).strip()
+    followups: list[str] = []
+    if full_answer:
+        try:
+            raw_followups = await followup_chain.ainvoke(
+                {
+                    "language_rule": language_rule,
+                    "question": message,
+                    "answer": full_answer[:1500],
+                }
+            )
+            followups = _parse_followups(raw_followups)
+        except Exception:  # noqa: BLE001 - follow-ups are best-effort and never break chat
+            followups = []
+    if followups:
+        yield {"type": "followups", "questions": followups}
+
+    if cache_key is not None and full_answer:
+        answer_cache.set(cache_key, (sources, full_answer, followups))
     yield {"type": "done"}

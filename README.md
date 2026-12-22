@@ -129,3 +129,8 @@ frontend/src/
 - Deleting a business removes its vectors in the same database transaction (foreign key cascade); only the uploaded files are deleted from disk separately.
 - Uploaded originals are kept in `DATA_DIR/uploads/<business_id>/` so `app.reindex` can rebuild vectors later.
 - Scanned PDFs have no text layer and are rejected; run OCR first.
+
+
+Going forward, whenever you change models in backend/app/db.py, generate a new migration with:
+
+cd backend && venv/bin/alembic revision --autogenerate -m "describe change"

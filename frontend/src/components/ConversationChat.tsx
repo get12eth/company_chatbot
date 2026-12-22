@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api } from "../api";
+import { exportChatAsMarkdown, exportChatAsPdf } from "../exportChat";
+import { applyTheme, getCurrentTheme, type Theme } from "../theme";
 import type { Branding, ChatMessage, Conversation, ConversationSummary } from "../types";
 import ChatWindow from "./ChatWindow";
 
@@ -74,8 +76,15 @@ export default function ConversationChat({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
 
-  // Bottom settings menu
+  // Bottom settings menu & theme
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [theme, setTheme] = useState<Theme>(getCurrentTheme);
+
+  function toggleTheme() {
+    const next: Theme = theme === "dark" ? "light" : "dark";
+    applyTheme(next, true);
+    setTheme(next);
+  }
 
   useEffect(() => {
     try {
@@ -224,6 +233,20 @@ export default function ConversationChat({
     }
   }
 
+  async function exportConversation(conversation: ConversationSummary, format: "md" | "pdf") {
+    setMenuOpenId(null);
+    try {
+      const msgs =
+        activeConversationId === conversation.id
+          ? messages
+          : (await api.getConversation(conversation.id)).messages;
+      if (format === "md") exportChatAsMarkdown(conversation.title, branding.bot_name, msgs);
+      else exportChatAsPdf(conversation.title, branding.bot_name, msgs);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not export this conversation.");
+    }
+  }
+
   async function deleteConversation(id: string) {
     setMenuOpenId(null);
     if (!window.confirm("Delete this conversation? This cannot be undone.")) return;
@@ -328,6 +351,29 @@ export default function ConversationChat({
                   <path d="m10.9 2.1 3 3M2.5 13.5l.8-3.2L11.8 1.8a1.4 1.4 0 0 1 2 0l.4.4a1.4 1.4 0 0 1 0 2l-8.5 8.5-3.2.8Z" />
                 </svg>
                 <span>Rename</span>
+              </button>
+              <button
+                type="button"
+                className="chat-popover-item"
+                role="menuitem"
+                onClick={() => void exportConversation(conversation, "md")}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 2.5v7.5M5 7.5 8 10.5l3-3M2.5 12.5h11" />
+                </svg>
+                <span>Export Markdown</span>
+              </button>
+              <button
+                type="button"
+                className="chat-popover-item"
+                role="menuitem"
+                onClick={() => void exportConversation(conversation, "pdf")}
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M3.5 2.5h6l3 3v8a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z" />
+                  <path d="M9.5 2.5v3h3" />
+                </svg>
+                <span>Export PDF</span>
               </button>
               <button
                 type="button"
@@ -487,6 +533,24 @@ export default function ConversationChat({
             </button>
             {settingsOpen && (
               <div className="chat-popover-menu settings-popover" role="menu">
+                <button
+                  type="button"
+                  className="chat-popover-item"
+                  role="menuitem"
+                  onClick={toggleTheme}
+                >
+                  {theme === "dark" ? (
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="8" cy="8" r="3" />
+                      <path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7Z" />
+                    </svg>
+                  )}
+                  <span>{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+                </button>
                 {onOpenSettings && (
                   <button
                     type="button"
@@ -558,7 +622,13 @@ export default function ConversationChat({
           onMessages={(updater) => setMessages(updater)}
           conversationId={activeConversationId}
           onConversationCreated={onConversationCreated}
-          onConversationActivity={() => void refreshConversations()}
+          onConversationActivity={() => {
+            void refreshConversations();
+            // Pick up background auto-generated title shortly after the first turn.
+            if (messages.length <= 2) {
+              window.setTimeout(() => void refreshConversations(), 2500);
+            }
+          }}
           onBusyChange={setChatBusy}
           onNewChat={startNewChat}
         />

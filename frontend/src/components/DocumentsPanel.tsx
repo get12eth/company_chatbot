@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useState, type DragEvent, type FormEvent } from "react";
 import { api } from "../api";
 import type { DocInfo } from "../types";
 
-const ACCEPT = ".pdf,.txt,.md,.docx";
+const ACCEPT = ".pdf,.txt,.md,.docx,.csv,.xlsx,.pptx";
 
 export default function DocumentsPanel() {
   const [docs, setDocs] = useState<DocInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [urlInput, setUrlInput] = useState("");
+  const [urlBusy, setUrlBusy] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [problems, setProblems] = useState<string[]>([]);
 
@@ -39,6 +41,23 @@ export default function DocumentsPanel() {
       setProblems([err instanceof Error ? err.message : "Upload failed."]);
     } finally {
       setUploading(false);
+    }
+  }
+
+  async function addUrl(e: FormEvent) {
+    e.preventDefault();
+    const trimmed = urlInput.trim();
+    if (!trimmed || urlBusy) return;
+    setUrlBusy(true);
+    setProblems([]);
+    try {
+      const info = await api.ingestUrl(trimmed);
+      setDocs((prev) => [info, ...prev]);
+      setUrlInput("");
+    } catch (err) {
+      setProblems([err instanceof Error ? err.message : "Could not fetch that URL."]);
+    } finally {
+      setUrlBusy(false);
     }
   }
 
@@ -83,9 +102,24 @@ export default function DocumentsPanel() {
         <span>
           {uploading
             ? "Large files take a while on CPU. Keep this tab open."
-            : "Drop PDF, DOCX, TXT or MD files here, or choose them."}
+            : "Drop PDF, DOCX, PPTX, XLSX, CSV, TXT or MD files here, or choose them."}
         </span>
       </label>
+
+      <form className="url-ingest-bar" onSubmit={(e) => void addUrl(e)}>
+        <input
+          type="url"
+          value={urlInput}
+          onChange={(e) => setUrlInput(e.target.value)}
+          placeholder="Or index a webpage URL (e.g. https://yourcompany.com/faq)"
+          aria-label="Website URL to index"
+          disabled={urlBusy}
+          required
+        />
+        <button className="btn" type="submit" disabled={urlBusy || !urlInput.trim()}>
+          {urlBusy ? "Indexing…" : "Add URL"}
+        </button>
+      </form>
 
       {problems.length > 0 && (
         <ul className="error-list" role="alert">
