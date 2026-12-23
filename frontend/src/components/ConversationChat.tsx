@@ -14,6 +14,20 @@ interface Props {
 }
 
 const PINNED_STORAGE_KEY = "rag_pinned_conversations";
+const SIDEBAR_WIDTH_KEY = "rag_sidebar_width";
+const DEFAULT_SIDEBAR_WIDTH = 264;
+const MIN_SIDEBAR_WIDTH = 180;
+const MAX_SIDEBAR_WIDTH = 440;
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = Number(localStorage.getItem(SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_WIDTH && raw <= MAX_SIDEBAR_WIDTH) return raw;
+  } catch {
+    /* ignore */
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
 
 function loadPinned(): string[] {
   try {
@@ -62,6 +76,8 @@ export default function ConversationChat({
   const [historyLoading, setHistoryLoading] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const [isResizing, setIsResizing] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
 
@@ -93,6 +109,36 @@ export default function ConversationChat({
       /* ignore storage quota errors */
     }
   }, [pinnedIds]);
+
+  useEffect(() => {
+    if (!isResizing) return;
+    const onMove = (e: MouseEvent) => {
+      const next = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setIsResizing(false);
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, [isResizing]);
+
+  useEffect(() => {
+    if (isResizing) return;
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth));
+    } catch {
+      /* ignore */
+    }
+  }, [sidebarWidth, isResizing]);
 
   // Close menus on outside click
   useEffect(() => {
@@ -395,7 +441,8 @@ export default function ConversationChat({
 
   return (
     <div
-      className={`chat-layout${historyOpen ? " history-open" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}`}
+      className={`chat-layout${historyOpen ? " history-open" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}${isResizing ? " is-resizing" : ""}`}
+      style={{ ["--sidebar-width" as string]: `${sidebarWidth}px` }}
     >
       <div className="chat-history-mobilebar">
         <button className="btn btn-ghost" onClick={() => setHistoryOpen((open) => !open)}>
@@ -589,6 +636,34 @@ export default function ConversationChat({
           </div>
         </div>
       </aside>
+
+      {!sidebarCollapsed && (
+        <div
+          className="sidebar-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          aria-valuemin={MIN_SIDEBAR_WIDTH}
+          aria-valuemax={MAX_SIDEBAR_WIDTH}
+          aria-valuenow={sidebarWidth}
+          tabIndex={0}
+          title="Drag to resize sidebar (double-click to reset)"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setIsResizing(true);
+          }}
+          onDoubleClick={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              setSidebarWidth((w) => Math.max(MIN_SIDEBAR_WIDTH, w - 16));
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              setSidebarWidth((w) => Math.min(MAX_SIDEBAR_WIDTH, w + 16));
+            }
+          }}
+        />
+      )}
 
       <main className="main chat-main">
         {sidebarCollapsed && (

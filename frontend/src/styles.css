@@ -202,14 +202,42 @@ a.btn { text-decoration: none; }
 /* Conversation Sidebar */
 .conversation-sidebar {
   display: flex;
-  flex: 0 0 264px;
-  width: 264px;
+  flex: 0 0 var(--sidebar-width, 264px);
+  width: var(--sidebar-width, 264px);
   flex-direction: column;
   min-height: 0;
   padding: 12px 10px 14px;
   border-right: 1px solid var(--line);
   background: var(--side);
   transition: width 180ms ease, flex-basis 180ms ease, padding 180ms ease, opacity 160ms ease;
+}
+.chat-layout.is-resizing .conversation-sidebar {
+  transition: none;
+}
+.sidebar-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  width: 6px;
+  margin-left: -3px;
+  margin-right: -3px;
+  cursor: col-resize;
+  z-index: 10;
+  outline: none;
+}
+.sidebar-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 140ms ease;
+}
+.sidebar-resizer:hover::after,
+.sidebar-resizer:focus-visible::after,
+.chat-layout.is-resizing .sidebar-resizer::after {
+  background: #3b82f6;
 }
 .sidebar-collapsed .conversation-sidebar {
   flex-basis: 0;
@@ -301,7 +329,22 @@ a.btn { text-decoration: none; }
   gap: 14px;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 2px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(120, 125, 135, 0.45) transparent;
+}
+.conversation-list::-webkit-scrollbar {
+  width: 6px;
+}
+.conversation-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+.conversation-list::-webkit-scrollbar-thumb {
+  background: rgba(120, 125, 135, 0.45);
+  border-radius: 999px;
+}
+.conversation-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 125, 135, 0.72);
 }
 .conversation-group { display: flex; flex-direction: column; gap: 2px; }
 .conversation-heading {
@@ -1814,6 +1857,7 @@ button.chip:hover:not(:disabled) .chip-arrow {
   }
   .history-open .conversation-sidebar { transform: translateX(0); }
   .sidebar-toggle-btn { display: none; }
+  .sidebar-resizer { display: none; }
   .conversation-delete { opacity: 1; }
 
   .chat-main.main { padding: 12px 14px 12px; }
