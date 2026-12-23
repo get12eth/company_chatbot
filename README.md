@@ -1,4 +1,4 @@
-# Business Document Chatbot
+#Business Document Chatbot
 
 A multi-tenant RAG chatbot platform where each company or department uploads its own documents, customizes the assistant's branding and behavior, and shares a single chat link (or embeds a widget) for staff or customers.
 
@@ -6,7 +6,7 @@ A multi-tenant RAG chatbot platform where each company or department uploads its
 
 ---
 
-## Features
+##Features
 
 - **Multi-format & URL ingestion:** PDF (with `pymupdf4llm` layout/table extraction and automatic RapidOCR fallback for scanned PDFs), DOCX, TXT, Markdown, CSV, Excel (`.xlsx`), PowerPoint (`.pptx`), and web URLs.
 - **Hybrid RAG pipeline:** Combines `pgvector` HNSW cosine similarity with PostgreSQL `tsvector` GIN full-text search via Reciprocal Rank Fusion (RRF), multi-document diversity, and FlashRank cross-encoder reranking.
@@ -30,15 +30,15 @@ A multi-tenant RAG chatbot platform where each company or department uploads its
 
 ---
 
-## Quick Start
+##Quick Start
 
-### 1. PostgreSQL (`pgvector`)
+###1. PostgreSQL (`pgvector`)
 ```bash
 docker compose up -d
 ```
 Uses `pgvector/pgvector:pg16`. If using your own PostgreSQL 14+, install `pgvector` and set `DATABASE_URL` in `backend/.env`.
 
-### 2. Ollama Models (one time)
+###2. Ollama Models (one time)
 ```bash
 ollama pull llama3.2
 ollama pull nomic-embed-text
@@ -139,6 +139,30 @@ frontend/
                        # MembersPanel, FeedbackPanel, EvalPanel, ShareLink,
                        # ChatApp, ConversationChat, ChatWindow
 ```
+
+---
+
+## Production Deployment (Nginx + Docker)
+
+1. Build the frontend bundle:
+   ```bash
+   cd frontend && npm run build
+   ```
+2. Start PostgreSQL, FastAPI backend, and Nginx reverse proxy:
+   ```bash
+   docker compose --profile prod up -d --build
+   ```
+   To load-balance across multiple backend workers:
+   ```bash
+   docker compose --profile prod up -d --scale backend=2
+   ```
+3. **HTTPS / TLS:** Place `fullchain.pem` and `privkey.pem` in `nginx/ssl/`, then uncomment the `return 301` redirect and the `443 ssl http2` server block in `nginx/nginx.conf` and reload Nginx.
+
+What `nginx/nginx.conf` + `nginx/locations.conf` configure:
+- **Single entry point:** Serves `frontend/dist/` + `/widget.js` and proxies `/api/*` to FastAPI.
+- **Unbuffered streaming:** Disables proxy buffering on `/api/chat` for real-time NDJSON tokens and raises read timeouts for `/api/documents` OCR and `/api/evals/run`.
+- **Upload limits & rate limiting:** `client_max_body_size 30m` on `/api/documents` and edge `limit_req` zones for auth, chat, and general API traffic.
+- **Load balancing:** `least_conn` upstream across scaled `backend` replicas.
 
 ---
 
