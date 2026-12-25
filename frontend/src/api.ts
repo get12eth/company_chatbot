@@ -144,6 +144,17 @@ export const api = {
     request<EvalCase>("/evals", json("POST", { question, expected_answer, expected_source })),
   deleteEval: (id: string) => request<void>(`/evals/${id}`, { method: "DELETE" }),
   runEvals: () => request<EvalRun>("/evals/run", { method: "POST" }),
+
+  // Speech-to-text transcription
+  transcribeAudio: (audio: Blob, filename = "recording.webm") => {
+    const form = new FormData();
+    form.append("file", audio, filename);
+    return request<{ text: string }>("/transcribe", { method: "POST", body: form });
+  },
+
+  // On-demand conversation summary
+  summarizeChat: (messages: { role: "user" | "assistant"; content: string }[]) =>
+    request<{ summary: string }>("/chat/summarize", json("POST", { messages })),
 };
 
 export interface ChatHandlers {

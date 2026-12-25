@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,8 +14,10 @@ from app.schemas import (
     ConversationCreate,
     ConversationOut,
     ConversationSummary,
+    SummarizeOut,
+    SummarizeRequest,
 )
-from app.services.rag import generate_chat_title, stream_rag
+from app.services.rag import generate_chat_title, stream_rag, summarize_messages
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -276,3 +279,16 @@ async def chat(
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/chat/summarize", response_model=SummarizeOut)
+async def summarize_chat(
+    body: SummarizeRequest,
+    ctx: AuthContext = Depends(get_context),
+):
+    payload = [m.model_dump() for m in body.messages]
+    try:
+        summary = await run_in_threadpool(summarize_messages, ctx.business, payload)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"Could not summarize conversation: {exc}")
+    return SummarizeOut(summary=summary)

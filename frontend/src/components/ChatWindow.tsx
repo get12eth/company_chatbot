@@ -5,31 +5,12 @@ import { copyText } from "../brand";
 import { exportChatAsMarkdown, exportChatAsPdf } from "../exportChat";
 import type { Branding, ChatMessage, ConversationSummary, Source } from "../types";
 
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: ArrayLike<{
-    isFinal: boolean;
-    0: { transcript: string };
-  }>;
-}
-
-interface SpeechRecognitionLike {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
-  const w = window as unknown as {
-    SpeechRecognition?: new () => SpeechRecognitionLike;
-    webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+function isAudioRecordingSupported(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof MediaRecorder !== "undefined" &&
+    Boolean(navigator.mediaDevices?.getUserMedia)
+  );
 }
 
 interface Props {
@@ -91,10 +72,15 @@ export default function ChatWindow({
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [previewSource, setPreviewSource] = useState<Source | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
+  const [summaryText, setSummaryText] = useState<string | null>(null);
+  const [summarizing, setSummarizing] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
   const [listening, setListening] = useState(false);
-  const speechSupported = getSpeechRecognitionCtor() !== null;
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const speechPrefixRef = useRef("");
+  const [transcribing, setTranscribing] = useState(false);
+  const speechSupported = isAudioRecordingSupported();
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -104,7 +90,10 @@ export default function ChatWindow({
 
   useEffect(() => () => {
     abortRef.current?.abort();
-    recognitionRef.current?.stop();
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+    mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
   }, []);
   useEffect(() => {
     const el = listRef.current;
@@ -138,13 +127,37 @@ export default function ChatWindow({
     return () => window.removeEventListener("click", close);
   }, [plusMenuOpen]);
   useEffect(() => {
-    if (!previewSource) return;
+    if (!previewSource && !summaryText) return;
     const onEsc = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") setPreviewSource(null);
+      if (e.key === "Escape") {
+        setPreviewSource(null);
+        setSummaryText(null);
+      }
     };
     window.addEventListener("keydown", onEsc);
     return () => window.removeEventListener("keydown", onEsc);
-  }, [previewSource]);
+  }, [previewSource, summaryText]);
+
+  async function summarizeConversation() {
+    const valid = messages
+      .filter((m) => !m.error && m.content.trim())
+      .map((m) => ({ role: m.role, content: m.content }));
+    if (valid.length === 0 || summarizing) return;
+    setPlusMenuOpen(false);
+    setSummarizing(true);
+    setSummaryText(null);
+    setUploadStatus("Summarizing conversation…");
+    try {
+      const { summary } = await api.summarizeChat(valid);
+      setSummaryText(summary);
+      setUploadStatus(null);
+    } catch (err) {
+      setUploadStatus(err instanceof Error ? err.message : "Could not summarize conversation.");
+      window.setTimeout(() => setUploadStatus(null), 4000);
+    } finally {
+      setSummarizing(false);
+    }
+  }
 
   async function handleFileUpload(files: FileList | null) {
     if (!files || files.length === 0) return;
@@ -185,47 +198,76 @@ export default function ChatWindow({
       ? `Couldn't get an answer: ${message}. Check that the model server is running and both models are available.`
       : "Sorry, I couldn't answer that just now. Please try again in a moment.";
 
-  function toggleVoiceInput() {
+  function stopRecorder() {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.stop();
+    }
+    setListening(false);
+  }
+
+  async function toggleVoiceInput() {
+    if (transcribing) return;
     if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
+      stopRecorder();
       return;
     }
-    const Ctor = getSpeechRecognitionCtor();
-    if (!Ctor) return;
+    if (!isAudioRecordingSupported()) return;
 
-    const recognition = new Ctor();
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.lang = navigator.language || "en-US";
-    speechPrefixRef.current = input.trim();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
 
-    recognition.onresult = (event) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i++) {
-        transcript += event.results[i][0].transcript;
-      }
-      const prefix = speechPrefixRef.current;
-      setInput(prefix ? `${prefix} ${transcript.trim()}` : transcript.trim());
-    };
-    recognition.onerror = () => {
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = async () => {
+        mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+        mediaStreamRef.current = null;
+        recorderRef.current = null;
+
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        if (chunks.length === 0) return;
+
+        const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+        const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+        setTranscribing(true);
+        try {
+          const { text } = await api.transcribeAudio(blob, `recording.${ext}`);
+          if (text.trim()) {
+            setInput((prev) => (prev.trim() ? `${prev.trim()} ${text.trim()}` : text.trim()));
+            inputRef.current?.focus();
+          }
+        } catch (err) {
+          setUploadStatus(err instanceof Error ? err.message : "Voice transcription failed.");
+          window.setTimeout(() => setUploadStatus(null), 4000);
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      recorderRef.current = recorder;
+      setListening(true);
+      recorder.start();
+    } catch (err) {
       setListening(false);
-      recognitionRef.current = null;
-    };
-    recognition.onend = () => {
-      setListening(false);
-      recognitionRef.current = null;
-    };
-
-    recognitionRef.current = recognition;
-    setListening(true);
-    recognition.start();
+      setUploadStatus(err instanceof Error ? err.message : "Microphone access denied.");
+      window.setTimeout(() => setUploadStatus(null), 4000);
+    }
   }
 
   async function send(override?: string, replaceIndex?: number) {
     if (listening) {
-      recognitionRef.current?.stop();
-      setListening(false);
+      stopRecorder();
     }
     const text = (override ?? input).trim();
     if (!text || busy) return;
@@ -669,6 +711,18 @@ export default function ChatWindow({
                         type="button"
                         className="chat-popover-item"
                         role="menuitem"
+                        disabled={summarizing || busy}
+                        onClick={() => void summarizeConversation()}
+                      >
+                        <svg viewBox="0 0 16 16" aria-hidden="true">
+                          <path d="M2.5 4h11M2.5 8h8M2.5 12h6" />
+                        </svg>
+                        <span>{summarizing ? "Summarizing…" : "Summarize chat"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-popover-item"
+                        role="menuitem"
                         onClick={() => {
                           setPlusMenuOpen(false);
                           const title = messages.find((m) => m.role === "user")?.content.slice(0, 80) || branding.bot_name;
@@ -737,17 +791,24 @@ export default function ChatWindow({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
-              placeholder={listening ? "Listening…" : `Ask ${branding.bot_name}…`}
+              placeholder={
+                listening
+                  ? "Recording… click mic to stop"
+                  : transcribing
+                    ? "Transcribing…"
+                    : `Ask ${branding.bot_name}…`
+              }
               aria-label="Your question"
             />
             {speechSupported && !busy && (
               <button
                 type="button"
                 className={`composer-mic-btn${listening ? " is-listening" : ""}`}
-                onClick={toggleVoiceInput}
-                aria-label={listening ? "Stop voice input" : "Start voice input"}
+                onClick={() => void toggleVoiceInput()}
+                disabled={transcribing}
+                aria-label={listening ? "Stop recording" : transcribing ? "Transcribing audio" : "Start voice input"}
                 aria-pressed={listening}
-                title={listening ? "Stop listening" : "Voice input"}
+                title={listening ? "Stop recording" : transcribing ? "Transcribing…" : "Voice input"}
               >
                 <svg viewBox="0 0 16 16" aria-hidden="true">
                   <rect x="5.5" y="1.8" width="5" height="7.6" rx="2.5" />
@@ -784,6 +845,64 @@ export default function ChatWindow({
           </div>
         </div>
       </div>
+
+      {summaryText && (
+        <div
+          className="source-drawer-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Conversation summary"
+          onClick={() => setSummaryText(null)}
+        >
+          <aside className="source-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="source-drawer-head">
+              <div className="source-drawer-title">
+                <span className="eyebrow">On-demand summary</span>
+                <h3>Conversation summary</h3>
+              </div>
+              <button
+                type="button"
+                className="sidebar-toggle-btn"
+                onClick={() => setSummaryText(null)}
+                aria-label="Close summary"
+                title="Close"
+              >
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                </svg>
+              </button>
+            </div>
+            <div className="source-drawer-body">
+              <div className="bubble markdown">
+                <ReactMarkdown>{summaryText}</ReactMarkdown>
+              </div>
+            </div>
+            <div className="source-drawer-foot">
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  void copyText(summaryText).then((ok) => {
+                    if (ok) {
+                      setCopiedSummary(true);
+                      window.setTimeout(() => setCopiedSummary(false), 1800);
+                    }
+                  });
+                }}
+              >
+                {copiedSummary ? "Copied" : "Copy summary"}
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setSummaryText(null)}
+              >
+                Done
+              </button>
+            </div>
+          </aside>
+        </div>
+      )}
 
       {previewSource && (
         <div

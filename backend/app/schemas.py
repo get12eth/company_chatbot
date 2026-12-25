@@ -186,6 +186,14 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
 
 
+class SummarizeRequest(BaseModel):
+    messages: list[HistoryMessage] = Field(min_length=1, max_length=60)
+
+
+class SummarizeOut(BaseModel):
+    summary: str
+
+
 class FeedbackSubmit(BaseModel):
     conversation_id: str | None = None
     message_index: int | None = Field(default=None, ge=0)

@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     # Language model. provider "ollama" talks to Ollama; "openai" talks to any OpenAI-compatible
     # server (LM Studio, vLLM, llama.cpp server, a hosted API) and needs `pip install langchain-openai`.
     llm_provider: Literal["ollama", "openai"] = "ollama"
-    llm_model: str = "llama3.2"
+    llm_model: str = "llama3.2:1b"
     # Optional smaller/faster model just for rewriting follow-up questions (defaults to llm_model).
     contextualize_llm_model: str | None = None
     llm_base_url: str | None = None  # ollama: defaults to OLLAMA_BASE_URL
@@ -29,8 +29,8 @@ class Settings(BaseSettings):
     embedding_api_key: str | None = None
 
     ollama_base_url: str = "http://localhost:11434"
-    ollama_num_ctx: int = 8192
-    ollama_keep_alive: str = "15m"
+    ollama_num_ctx: int = 2048 #8192
+    ollama_keep_alive: str = "60m"
     embedding_dim: int = 768
     # None = automatic: nomic-embed-text gets its documented task prefixes. "" turns prefixes off.
     embedding_query_prefix: str | None = None
@@ -41,7 +41,7 @@ class Settings(BaseSettings):
     # "flashrank" runs a fast ONNX cross-encoder on CPU; "none" disables reranking.
     reranker_provider: Literal["none", "flashrank"] = "flashrank"
     reranker_model: str = "ms-marco-MiniLM-L-12-v2"
-    reranker_candidates: int = 20
+    reranker_candidates: int = 12
     reranker_min_score: float = 0.0
 
     # In-memory LRU/TTL caches (set size or TTL to 0 to disable).
@@ -54,10 +54,19 @@ class Settings(BaseSettings):
     chat_rate_limit_requests: int = 5
     chat_rate_limit_window_seconds: int = 60
 
+    # Speech-to-text (voice input): faster-whisper (local) | openai (OpenAI/Groq Whisper API) | none
+    stt_provider: Literal["faster-whisper", "openai", "none"] = "faster-whisper"
+    stt_model: str = "base"
+    stt_base_url: str | None = None
+    stt_api_key: str | None = None
+    stt_device: str = "cpu"
+    stt_compute_type: str = "int8"
+    stt_language: str | None = None
+
     data_dir: Path = Path("./data")
     chunk_size: int = 600
     chunk_overlap: int = 100
-    max_history_messages: int = 12
+    max_history_messages: int = 4 #12
     max_upload_mb: int = 25
 
     jwt_secret: str = DEFAULT_JWT_SECRET

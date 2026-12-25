@@ -2,6 +2,7 @@
 
 A multi-tenant RAG chatbot platform where each company or department uploads its own documents, customizes the assistant's branding and behavior, and shares a single chat link (or embeds a widget) for staff or customers.
 
+
 **Stack:** FastAPI, LangChain, Ollama (`llama3.2` + `nomic-embed-text` by default, or OpenAI-compatible / HuggingFace), PostgreSQL + `pgvector` (hybrid vector + full-text search), FlashRank cross-encoder reranking, Alembic, React + TypeScript (Vite).
 
 ---
@@ -9,15 +10,19 @@ A multi-tenant RAG chatbot platform where each company or department uploads its
 ##Features
 
 - **Multi-format & URL ingestion:** PDF (with `pymupdf4llm` layout/table extraction and automatic RapidOCR fallback for scanned PDFs), DOCX, TXT, Markdown, CSV, Excel (`.xlsx`), PowerPoint (`.pptx`), and web URLs.
+
 - **Hybrid RAG pipeline:** Combines `pgvector` HNSW cosine similarity with PostgreSQL `tsvector` GIN full-text search via Reciprocal Rank Fusion (RRF), multi-document diversity, and FlashRank cross-encoder reranking.
+
 - **Performance & caching:** In-memory LRU/TTL caching for query embeddings and single-turn RAG answers, non-blocking async chat persistence, and per-user/per-IP rate limiting on `/api/chat`.
+
 - **Chat experience:** Streaming NDJSON responses, auto-generated conversation titles, chat search, pin/rename/delete/export conversations, voice input, dark/light theme toggle, source preview drawer, suggested follow-up questions, and thumbs up/down feedback.
+
 - **Manager portal:** Documents, Assistant settings, Members, Feedback & unanswered-question analytics, **Evaluation Dashboard** (20–50 Q&A regression test suite), Test chat, and an embeddable website widget (`frontend/public/widget.js`).
 - **Auth & security:** scrypt password hashing, JWT auth, one-time recovery codes for self-service password reset, login brute-force throttling, and strict per-business data isolation.
 
 ---
 
-## Roles & Access
+##Roles & Access
 
 | Capability | Document Manager | Chat User (Member) |
 |---|---|---|
@@ -85,7 +90,7 @@ Configure models in `backend/.env` and restart `uvicorn`:
 
 ---
 
-## Database Migrations (Alembic)
+##Database Migrations (Alembic)
 
 Schema migrations live in `backend/alembic/versions/` and are applied automatically on startup. When modifying models in `backend/app/db.py`, generate a new migration:
 
@@ -95,7 +100,7 @@ cd backend && venv/bin/alembic revision --autogenerate -m "describe change"
 
 ---
 
-## API Overview
+##API Overview
 
 Manager routes require a manager JWT. `/api/chat`, `/api/conversations`, `/api/feedback`, and `/api/session` accept any signed-in user of the business.
 
@@ -166,7 +171,7 @@ What `nginx/nginx.conf` + `nginx/locations.conf` configure:
 
 ---
 
-## Production Notes
+##Production Notes
 
 - Serve over HTTPS in production (auth tokens are stored in `localStorage`).
 - Login throttling and `/api/chat` rate limits are stored in memory; use Redis or a reverse proxy when running multiple backend workers.

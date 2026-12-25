@@ -169,6 +169,19 @@ export default function ConversationChat({
     if (searchOpen) searchInputRef.current?.focus();
   }, [searchOpen]);
 
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) ?? null,
+    [conversations, activeConversationId],
+  );
+
+  useEffect(() => {
+    const title = activeConversation?.title?.trim();
+    document.title = title ? `${title} - ${branding.bot_name}` : branding.bot_name;
+    return () => {
+      document.title = branding.bot_name;
+    };
+  }, [activeConversation?.title, branding.bot_name]);
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return conversations;

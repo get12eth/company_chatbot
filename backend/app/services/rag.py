@@ -310,3 +310,47 @@ async def stream_rag(
     if cache_key is not None and full_answer:
         answer_cache.set(cache_key, (sources, full_answer, followups))
     yield {"type": "done"}
+
+
+summarize_prompt = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You summarize conversations accurately and concisely.\n"
+            "{language_rule}\n"
+            "Rules:\n"
+            "- Summarize ONLY facts, policies, numbers, and conclusions stated in the conversation.\n"
+            "- Do NOT add outside information or speculate.\n"
+            "- Use 3 to 6 short markdown bullet points, followed by a 1-sentence **Key takeaway**.",
+        ),
+        ("human", "Conversation transcript:\n\n{transcript}\n\nSummary:"),
+    ]
+)
+
+
+def summarize_messages(business: BusinessOut, messages: list[dict[str, str]]) -> str:
+    """Produce an on-demand bullet-point summary of a chat conversation."""
+    recent = messages[-24:]
+    lines: list[str] = []
+    total_chars = 0
+    for msg in recent:
+        role = "User" if msg.get("role") == "user" else business.bot_name
+        content = (msg.get("content") or "").strip()
+        if not content:
+            continue
+        entry = f"{role}: {content[:1500]}"
+        if total_chars + len(entry) > 12000:
+            break
+        lines.append(entry)
+        total_chars += len(entry)
+
+    if not lines:
+        return "Nothing to summarize yet."
+
+    language_rule = (
+        f"Write the summary in {business.language}."
+        if business.language
+        else "Write the summary in the same language as the conversation."
+    )
+    chain = summarize_prompt | get_llm(0.2) | StrOutputParser()
+    return chain.invoke({"language_rule": language_rule, "transcript": "\n\n".join(lines)}).strip()
