@@ -27,6 +27,8 @@ services:
       DATABASE_URL: postgresql+psycopg://rag:rag@postgres:5432/rag
       OLLAMA_BASE_URL: http://host.docker.internal:11434
       DATA_DIR: /app/data
+      APP_BASE_URL: http://localhost
+      CORS_ORIGINS: '["http://localhost"]'
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
