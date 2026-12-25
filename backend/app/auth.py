@@ -78,6 +78,16 @@ def check_recovery_code(user: User | None, code: str) -> bool:
     return verify_password(normalized, user.recovery_code_hash)
 
 
+def generate_email_token() -> str:
+    """URL-safe random token for Gmail verification and password reset links."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_email_token(token: str) -> str:
+    """Deterministic SHA-256 hash so high-entropy email tokens can be looked up directly."""
+    return hashlib.sha256(token.strip().encode()).hexdigest()
+
+
 def create_access_token(user_id: str) -> str:
     s = get_settings()
     expires = datetime.now(timezone.utc) + timedelta(minutes=s.jwt_expire_minutes)

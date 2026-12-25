@@ -1,113 +1,172 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, setUnauthorizedHandler, tokenStore } from "../api";
-import { brandStyle, copyText } from "../brand";
+import { brandStyle } from "../brand";
 import type { PublicBusiness, User } from "../types";
 import ConversationChat from "./ConversationChat";
 
-function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: User) => void }) {
-  const [mode, setMode] = useState<"login" | "register" | "reset">("login");
-  const [username, setUsername] = useState("");
+function ChatLogin({
+  info,
+  onAuthed,
+  verifyToken,
+  resetToken,
+}: {
+  info: PublicBusiness;
+  onAuthed: (u: User) => void;
+  verifyToken?: string;
+  resetToken?: string;
+}) {
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset-token">(
+    resetToken ? "reset-token" : "login",
+  );
+  const [emailOrUser, setEmailOrUser] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [recoveryCode, setRecoveryCode] = useState("");
-  const [pendingUser, setPendingUser] = useState<User | null>(null);
-  const [issuedCode, setIssuedCode] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  function switchMode(next: "login" | "register" | "reset") {
+  useEffect(() => {
+    if (resetToken) {
+      setMode("reset-token");
+      setError(null);
+      setNotice(null);
+    }
+  }, [resetToken]);
+
+  useEffect(() => {
+    if (!verifyToken) return;
+    let cancelled = false;
+    setVerifying(true);
+    setError(null);
+    setNotice(null);
+    api
+      .verifyEmail(verifyToken)
+      .then((res) => {
+        if (cancelled) return;
+        setNotice(res.message);
+        setMode("login");
+        setPendingEmail(null);
+        window.location.hash = `#/chat/${info.slug}`;
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not verify your Gmail address.");
+      })
+      .finally(() => {
+        if (!cancelled) setVerifying(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verifyToken, info.slug]);
+
+  function switchMode(next: "login" | "register" | "forgot") {
     setMode(next);
+    setPendingEmail(null);
     setError(null);
     setNotice(null);
     setPassword("");
     setConfirmPassword("");
-    setRecoveryCode("");
+  }
+
+  async function resendVerification() {
+    const target = pendingEmail || emailOrUser.trim();
+    if (!target) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.publicResendVerification(info.slug, target);
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resend verification email.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setNotice(null);
-    if (mode === "reset" && password !== confirmPassword) {
+    if (mode === "reset-token" && password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
     setBusy(true);
     try {
-      if (mode === "reset") {
-        const res = await api.publicResetPassword(info.slug, username, recoveryCode, password);
-        setIssuedCode(res.recovery_code);
-        setPendingUser(null);
+      if (mode === "register") {
+        const res = await api.publicRegister(info.slug, emailOrUser, password);
+        setPendingEmail(res.email);
+        setNotice(res.message);
+        setPassword("");
+        return;
+      }
+      if (mode === "forgot") {
+        const res = await api.publicForgotPassword(info.slug, emailOrUser);
+        setNotice(res.message);
+        return;
+      }
+      if (mode === "reset-token" && resetToken) {
+        const res = await api.resetPasswordWithToken(resetToken, password);
+        setNotice(res.message);
         setPassword("");
         setConfirmPassword("");
-        setRecoveryCode("");
-        setBusy(false);
+        setMode("login");
+        window.location.hash = `#/chat/${info.slug}`;
         return;
       }
-      const res =
-        mode === "login"
-          ? await api.publicLogin(info.slug, username, password)
-          : await api.publicRegister(info.slug, username, password);
+      const res = await api.publicLogin(info.slug, emailOrUser, password);
       tokenStore.set(res.access_token);
-      if (mode === "register" && res.recovery_code) {
-        setPendingUser(res.user);
-        setIssuedCode(res.recovery_code);
-        setBusy(false);
-        return;
-      }
       onAuthed(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
       setBusy(false);
     }
   }
 
-  if (issuedCode) {
+  if (verifying) {
     return (
       <div className="login-page">
         <div className="auth-card" role="status">
           <h1>{info.bot_name}</h1>
           <p className="hint">{info.name}</p>
-          <h2>Save your recovery code</h2>
+          <h2>Verifying your Gmail…</h2>
+          <p className="hint">Please wait a moment while we confirm your email address.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (pendingEmail) {
+    return (
+      <div className="login-page">
+        <div className="auth-card" role="status">
+          <h1>{info.bot_name}</h1>
+          <p className="hint">{info.name}</p>
+          <h2>Verify your Gmail</h2>
+          <p className="hint">{notice || `We sent a verification email to ${pendingEmail}.`}</p>
           <p className="hint">
-            {pendingUser
-              ? "Save this one-time code somewhere safe. You will need it if you ever forget your password. It will not be shown again."
-              : "Your password was updated and a new recovery code was issued. Save it before signing in."}
+            Open your Gmail inbox and click the <strong>Verify</strong> button to activate your account.
           </p>
-          <div className="cred-card">
-            <pre>{issuedCode}</pre>
-          </div>
+          {error && <p className="error" role="alert">{error}</p>}
           <div className="row">
             <button
               type="button"
               className="btn btn-ghost grow"
-              onClick={() => {
-                void copyText(issuedCode).then((ok) => {
-                  if (ok) {
-                    setCopiedCode(true);
-                    window.setTimeout(() => setCopiedCode(false), 1800);
-                  }
-                });
-              }}
+              disabled={busy}
+              onClick={() => void resendVerification()}
             >
-              {copiedCode ? "Copied" : "Copy code"}
+              Resend email
             </button>
             <button
               type="button"
               className="btn grow"
-              onClick={() => {
-                if (pendingUser) {
-                  onAuthed(pendingUser);
-                } else {
-                  setIssuedCode(null);
-                  setMode("login");
-                  setNotice("Password updated. Sign in with your new password.");
-                }
-              }}
+              onClick={() => switchMode("login")}
             >
-              {pendingUser ? "I saved it — continue" : "Back to sign in"}
+              Back to sign in
             </button>
           </div>
         </div>
@@ -117,45 +176,53 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
 
   return (
     <div className="login-page">
-      <form className="auth-card" onSubmit={submit}>
+      <form className="auth-card" onSubmit={(e) => void submit(e)}>
         <h1>{info.bot_name}</h1>
         <p className="hint">{info.name}</p>
         <h2>
           {mode === "login"
             ? "Sign in to chat"
             : mode === "register"
-              ? "Create your chat account"
-              : "Reset forgotten password"}
+              ? "Sign up with Gmail"
+              : mode === "forgot"
+                ? "Reset password via Gmail"
+                : "Set a new password"}
         </h2>
-        <label className="field">
-          <span>Username</span>
-          <input value={username} onChange={(e) => setUsername(e.target.value)} required autoFocus autoComplete="username" />
-        </label>
-        {mode === "reset" && (
+
+        {mode !== "reset-token" && (
           <label className="field">
-            <span>Recovery code</span>
+            <span>{mode === "login" ? "Gmail address (or username)" : "Gmail address"}</span>
             <input
-              value={recoveryCode}
-              onChange={(e) => setRecoveryCode(e.target.value)}
+              type={mode === "login" ? "text" : "email"}
+              value={emailOrUser}
+              onChange={(e) => setEmailOrUser(e.target.value)}
+              placeholder="you@gmail.com"
               required
-              placeholder="XXXX-XXXX-XXXX-XXXX"
-              autoComplete="off"
+              autoFocus
+              autoComplete="email"
             />
+            {mode === "register" && (
+              <small className="hint">A verification email with a Verify button will be sent to your Gmail.</small>
+            )}
           </label>
         )}
-        <label className="field">
-          <span>{mode === "reset" ? "New password" : "Password"}</span>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            minLength={mode === "login" ? 1 : 8}
-            autoComplete={mode === "login" ? "current-password" : "new-password"}
-          />
-          {mode !== "login" && <small className="hint">At least 8 characters.</small>}
-        </label>
-        {mode === "reset" && (
+
+        {(mode === "login" || mode === "register" || mode === "reset-token") && (
+          <label className="field">
+            <span>{mode === "reset-token" ? "New password" : "Password"}</span>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              minLength={mode === "login" ? 1 : 8}
+              autoComplete={mode === "login" ? "current-password" : "new-password"}
+            />
+            {mode !== "login" && <small className="hint">At least 8 characters.</small>}
+          </label>
+        )}
+
+        {mode === "reset-token" && (
           <label className="field">
             <span>Confirm new password</span>
             <input
@@ -168,13 +235,32 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
             />
           </label>
         )}
+
         {notice && <p className="hint" role="status">{notice}</p>}
         {error && <p className="error" role="alert">{error}</p>}
+        {mode === "login" && error?.toLowerCase().includes("verify your gmail") && (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy}
+            onClick={() => void resendVerification()}
+          >
+            Resend verification email
+          </button>
+        )}
+
         <button className="btn" type="submit" disabled={busy}>
-          {mode === "login" ? "Sign in" : mode === "register" ? "Create account" : "Reset password"}
+          {mode === "login"
+            ? "Sign in"
+            : mode === "register"
+              ? "Sign up with Gmail"
+              : mode === "forgot"
+                ? "Send reset link"
+                : "Update password"}
         </button>
+
         {mode === "login" && (
-          <button type="button" className="link" onClick={() => switchMode("reset")}>
+          <button type="button" className="link" onClick={() => switchMode("forgot")}>
             Forgot password?
           </button>
         )}
@@ -191,7 +277,15 @@ function ChatLogin({ info, onAuthed }: { info: PublicBusiness; onAuthed: (u: Use
 }
 
 /** The shared chat-only page: #/chat/<slug>. No documents, no settings, no member list. */
-export default function ChatApp({ slug }: { slug: string }) {
+export default function ChatApp({
+  slug,
+  verifyToken,
+  resetToken,
+}: {
+  slug: string;
+  verifyToken?: string;
+  resetToken?: string;
+}) {
   const [info, setInfo] = useState<PublicBusiness | null>(null);
   const [missing, setMissing] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -255,7 +349,12 @@ export default function ChatApp({ slug }: { slug: string }) {
           <ConversationChat branding={info} audience="member" username={user.username} onSignOut={signOut} />
         </>
       ) : (
-        <ChatLogin info={info} onAuthed={setUser} />
+        <ChatLogin
+          info={info}
+          onAuthed={setUser}
+          verifyToken={verifyToken}
+          resetToken={resetToken}
+        />
       )}
     </div>
   );

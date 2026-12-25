@@ -356,10 +356,13 @@ export default function ChatWindow({
     setEditInput("");
   }
 
-  function onEditKeyDown(e: KeyboardEvent<HTMLTextAreaElement>, index: number) {
+  function onEditKeyDown(e: KeyboardEvent<HTMLTextAreaElement>, index: number, original: string) {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      void send(editInput, index);
+      const trimmed = editInput.trim();
+      if (!busy && trimmed && trimmed !== original.trim()) {
+        void send(editInput, index);
+      }
     }
     if (e.key === "Escape") cancelEdit();
   }
@@ -421,7 +424,7 @@ export default function ChatWindow({
                           rows={2}
                           value={editInput}
                           onChange={(e) => setEditInput(e.target.value)}
-                          onKeyDown={(e) => onEditKeyDown(e, i)}
+                          onKeyDown={(e) => onEditKeyDown(e, i, m.content)}
                           aria-label="Edit your question"
                         />
                       </div>
@@ -430,9 +433,9 @@ export default function ChatWindow({
                         <button
                           className="message-action message-action-primary"
                           onClick={() => void send(editInput, i)}
-                          disabled={busy || !editInput.trim()}
+                          disabled={busy || !editInput.trim() || editInput.trim() === m.content.trim()}
                         >
-                          Save &amp; resend
+                          Update
                         </button>
                       </div>
                     </>

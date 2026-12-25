@@ -85,6 +85,12 @@ class User(Base):
         ForeignKey("businesses.id", ondelete="CASCADE"), index=True
     )
     username: Mapped[str] = mapped_column(String(32))
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True)
+    email_verify_token_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email_verify_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reset_token_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reset_token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     role: Mapped[str] = mapped_column(String(10), default="member")
     password_hash: Mapped[str] = mapped_column(String(255))
     recovery_code_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)

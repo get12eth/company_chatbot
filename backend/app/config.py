@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     # Language model. provider "ollama" talks to Ollama; "openai" talks to any OpenAI-compatible
     # server (LM Studio, vLLM, llama.cpp server, a hosted API) and needs `pip install langchain-openai`.
     llm_provider: Literal["ollama", "openai"] = "ollama"
-    llm_model: str = "llama3.2:1b"
+    llm_model: str = "llama3.2:latest"
     # Optional smaller/faster model just for rewriting follow-up questions (defaults to llm_model).
     contextualize_llm_model: str | None = None
     llm_base_url: str | None = None  # ollama: defaults to OLLAMA_BASE_URL
@@ -72,6 +72,15 @@ class Settings(BaseSettings):
     jwt_secret: str = DEFAULT_JWT_SECRET
     jwt_expire_minutes: int = 60 * 24 * 7
     cors_origins: list[str] = ["http://localhost:5173"]
+
+    # Gmail SMTP for email verification and password reset
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_from_name: str = "Assistant"
+    app_base_url: str = "http://localhost:5173"
 
     def embedding_prefixes(self) -> tuple[str, str]:
         """(query prefix, document prefix). Nomic's model card asks for these task prefixes."""

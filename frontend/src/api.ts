@@ -6,14 +6,17 @@ import type {
   Conversation,
   ConversationSummary,
   DocInfo,
+  EmailActionResponse,
   EvalCase,
   EvalRun,
   FeedbackSummary,
   PublicBusiness,
+  RegisterPendingResponse,
   SessionInfo,
   Source,
   UploadResult,
   User,
+  VerifyEmailResponse,
 } from "./types";
 
 const BASE = import.meta.env.VITE_API_URL ?? "/api";
@@ -73,17 +76,19 @@ const json = (method: string, body: unknown): RequestInit => ({
 });
 
 export const api = {
-  // Document manager account
-  register: (username: string, password: string, business_name: string) =>
-    request<AuthResponse>("/auth/register", json("POST", { username, password, business_name }), true),
+  // Document manager account (Gmail-based signup, verification, and password reset)
+  register: (email: string, password: string, business_name: string) =>
+    request<RegisterPendingResponse>("/auth/register", json("POST", { email, password, business_name }), true),
   login: (username: string, password: string) =>
     request<AuthResponse>("/auth/login", json("POST", { username, password }), true),
-  resetManagerPassword: (username: string, recovery_code: string, new_password: string) =>
-    request<{ recovery_code: string }>(
-      "/auth/reset-password",
-      json("POST", { username, recovery_code, new_password }),
-      true,
-    ),
+  verifyEmail: (token: string) =>
+    request<VerifyEmailResponse>("/auth/verify-email", json("POST", { token }), true),
+  resendManagerVerification: (email: string) =>
+    request<EmailActionResponse>("/auth/resend-verification", json("POST", { email }), true),
+  forgotManagerPassword: (email: string) =>
+    request<EmailActionResponse>("/auth/forgot-password", json("POST", { email }), true),
+  resetPasswordWithToken: (token: string, new_password: string) =>
+    request<EmailActionResponse>("/auth/reset-password", json("POST", { token, new_password }), true),
   me: () => request<User>("/auth/me"),
   deleteBusiness: () => request<void>("/auth/me", { method: "DELETE" }),
 
@@ -99,14 +104,12 @@ export const api = {
   publicInfo: (slug: string) => request<PublicBusiness>(`/public/${slug}`, {}, true),
   publicLogin: (slug: string, username: string, password: string) =>
     request<AuthResponse>(`/public/${slug}/login`, json("POST", { username, password }), true),
-  publicRegister: (slug: string, username: string, password: string) =>
-    request<AuthResponse>(`/public/${slug}/register`, json("POST", { username, password }), true),
-  publicResetPassword: (slug: string, username: string, recovery_code: string, new_password: string) =>
-    request<{ recovery_code: string }>(
-      `/public/${slug}/reset-password`,
-      json("POST", { username, recovery_code, new_password }),
-      true,
-    ),
+  publicRegister: (slug: string, email: string, password: string) =>
+    request<RegisterPendingResponse>(`/public/${slug}/register`, json("POST", { email, password }), true),
+  publicResendVerification: (slug: string, email: string) =>
+    request<EmailActionResponse>(`/public/${slug}/resend-verification`, json("POST", { email }), true),
+  publicForgotPassword: (slug: string, email: string) =>
+    request<EmailActionResponse>(`/public/${slug}/forgot-password`, json("POST", { email }), true),
   session: () => request<SessionInfo>("/session"),
   listConversations: () => request<ConversationSummary[]>("/conversations"),
   getConversation: (id: string) => request<Conversation>(`/conversations/${id}`),

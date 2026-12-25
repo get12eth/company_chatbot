@@ -3,6 +3,8 @@ export type Role = "manager" | "member";
 export interface User {
   id: string;
   username: string;
+  email?: string | null;
+  email_verified?: boolean;
   role: Role;
   created_at: string;
 }
@@ -12,6 +14,23 @@ export interface AuthResponse {
   token_type: string;
   user: User;
   recovery_code?: string | null;
+}
+
+export interface RegisterPendingResponse {
+  message: string;
+  email: string;
+  email_sent: boolean;
+}
+
+export interface VerifyEmailResponse {
+  message: string;
+  role: Role;
+  slug?: string | null;
+}
+
+export interface EmailActionResponse {
+  message: string;
+  email_sent?: boolean;
 }
 
 /** What the shared chat page may know about an assistant. */

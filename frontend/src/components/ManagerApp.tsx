@@ -21,7 +21,13 @@ const TABS: { id: Tab; label: string }[] = [
 ];
 
 /** The document manager's dashboard. Chat-only accounts can never reach it. */
-export default function ManagerApp() {
+export default function ManagerApp({
+  verifyToken,
+  resetToken,
+}: {
+  verifyToken?: string;
+  resetToken?: string;
+}) {
   const [user, setUser] = useState<User | null>(null);
   const [business, setBusiness] = useState<Business | null>(null);
   const [booting, setBooting] = useState(() => tokenStore.get() !== null);
@@ -51,6 +57,8 @@ export default function ManagerApp() {
   if (!user || !business) {
     return (
       <AuthPage
+        verifyToken={verifyToken}
+        resetToken={resetToken}
         onAuthed={async (u) => {
           const b = await api.getBusiness();
           setUser(u);

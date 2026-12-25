@@ -5,11 +5,20 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 USERNAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{2,31}$")
+GMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@(gmail\.com|googlemail\.com)$")
 HEX_COLOR = r"^#[0-9a-fA-F]{6}$"
 
 
+def _validate_gmail(v: str) -> str:
+    v = v.strip().lower()
+    if not GMAIL_RE.match(v):
+        raise ValueError("Please enter a valid Gmail address (ending with @gmail.com).")
+    return v
+
+
 class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
+    # Accepts Gmail address (or legacy username for existing accounts)
+    username: str = Field(min_length=1, max_length=255)
     password: str = Field(min_length=1, max_length=128)
 
     @field_validator("username")
@@ -19,12 +28,20 @@ class LoginRequest(BaseModel):
 
 
 class NewAccount(BaseModel):
-    username: str
+    email: str = Field(min_length=5, max_length=255)
     password: str = Field(min_length=8, max_length=128)
+    username: str | None = None
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, v: str) -> str:
+        return _validate_gmail(v)
 
     @field_validator("username")
     @classmethod
-    def _valid_username(cls, v: str) -> str:
+    def _valid_username(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
         v = v.strip().lower()
         if not USERNAME_RE.match(v):
             raise ValueError(
@@ -35,6 +52,50 @@ class NewAccount(BaseModel):
 
 class RegisterManager(NewAccount):
     business_name: str = Field(min_length=1, max_length=120)
+
+
+class RegisterPendingResponse(BaseModel):
+    message: str
+    email: str
+    email_sent: bool = True
+
+
+class VerifyEmailRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+
+
+class VerifyEmailResponse(BaseModel):
+    message: str
+    role: Literal["manager", "member"]
+    slug: str | None = None
+
+
+class ResendVerificationRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, v: str) -> str:
+        return _validate_gmail(v)
+
+
+class ForgotPasswordEmailRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def _valid_email(cls, v: str) -> str:
+        return _validate_gmail(v)
+
+
+class ResetPasswordWithTokenRequest(BaseModel):
+    token: str = Field(min_length=16, max_length=256)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class EmailActionResponse(BaseModel):
+    message: str
+    email_sent: bool = True
 
 
 class PasswordReset(BaseModel):
@@ -60,6 +121,8 @@ class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str
     username: str
+    email: str | None = None
+    email_verified: bool = True
     role: Literal["manager", "member"]
     created_at: datetime
 

@@ -1,70 +1,124 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, tokenStore } from "../api";
-import { copyText } from "../brand";
 import type { User } from "../types";
 
 interface Props {
   onAuthed: (user: User, isNew: boolean) => Promise<void>;
+  verifyToken?: string;
+  resetToken?: string;
 }
 
-export default function AuthPage({ onAuthed }: Props) {
-  const [mode, setMode] = useState<"login" | "register" | "reset">("register");
+export default function AuthPage({ onAuthed, verifyToken, resetToken }: Props) {
+  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset-token">(
+    resetToken ? "reset-token" : "login",
+  );
   const [businessName, setBusinessName] = useState("");
-  const [username, setUsername] = useState("");
+  const [emailOrUser, setEmailOrUser] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [recoveryCode, setRecoveryCode] = useState("");
-  const [pendingUser, setPendingUser] = useState<User | null>(null);
-  const [issuedCode, setIssuedCode] = useState<string | null>(null);
-  const [copiedCode, setCopiedCode] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  function switchMode(next: "login" | "register" | "reset") {
+  useEffect(() => {
+    if (resetToken) {
+      setMode("reset-token");
+      setError(null);
+      setNotice(null);
+    }
+  }, [resetToken]);
+
+  useEffect(() => {
+    if (!verifyToken) return;
+    let cancelled = false;
+    setVerifying(true);
+    setError(null);
+    setNotice(null);
+    api
+      .verifyEmail(verifyToken)
+      .then((res) => {
+        if (cancelled) return;
+        setNotice(res.message);
+        setMode("login");
+        setPendingEmail(null);
+        window.location.hash = "#/";
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setError(err instanceof Error ? err.message : "Could not verify your Gmail address.");
+      })
+      .finally(() => {
+        if (!cancelled) setVerifying(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [verifyToken]);
+
+  function switchMode(next: "login" | "register" | "forgot") {
     setMode(next);
+    setPendingEmail(null);
     setError(null);
     setNotice(null);
     setPassword("");
     setConfirmPassword("");
-    setRecoveryCode("");
+  }
+
+  async function resendVerification() {
+    const target = pendingEmail || emailOrUser.trim();
+    if (!target) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.resendManagerVerification(target);
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not resend verification email.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setNotice(null);
-    if (mode === "reset" && password !== confirmPassword) {
+    if (mode === "reset-token" && password !== confirmPassword) {
       setError("Passwords do not match.");
       return;
     }
     setBusy(true);
     try {
-      if (mode === "reset") {
-        const res = await api.resetManagerPassword(username, recoveryCode, password);
-        setIssuedCode(res.recovery_code);
-        setPendingUser(null);
+      if (mode === "register") {
+        const res = await api.register(emailOrUser, password, businessName);
+        setPendingEmail(res.email);
+        setNotice(res.message);
+        setPassword("");
+        return;
+      }
+      if (mode === "forgot") {
+        const res = await api.forgotManagerPassword(emailOrUser);
+        setNotice(res.message);
+        return;
+      }
+      if (mode === "reset-token" && resetToken) {
+        const res = await api.resetPasswordWithToken(resetToken, password);
+        setNotice(res.message);
         setPassword("");
         setConfirmPassword("");
-        setRecoveryCode("");
-        setBusy(false);
+        setMode("login");
+        window.location.hash = "#/";
         return;
       }
-      const res =
-        mode === "register"
-          ? await api.register(username, password, businessName)
-          : await api.login(username, password);
+      const res = await api.login(emailOrUser, password);
       tokenStore.set(res.access_token);
-      if (mode === "register" && res.recovery_code) {
-        setPendingUser(res.user);
-        setIssuedCode(res.recovery_code);
-        setBusy(false);
-        return;
-      }
-      await onAuthed(res.user, mode === "register");
+      await onAuthed(res.user, false);
     } catch (err) {
       tokenStore.clear();
       setError(err instanceof Error ? err.message : "Something went wrong.");
+    } finally {
       setBusy(false);
     }
   }
@@ -75,107 +129,102 @@ export default function AuthPage({ onAuthed }: Props) {
         <h1>An assistant that answers from your own documents</h1>
         <p>
           Set up your company or department, upload your files, shape how the assistant talks, then
-          share one chat link. Your staff or customers sign up with their own username and password and
-          can only chat. Only you manage the documents.
+          share one chat link. Your staff or customers sign up with their Gmail address and can only
+          chat. Only you manage the documents.
         </p>
       </div>
 
-      {issuedCode ? (
+      {verifying ? (
         <div className="auth-card" role="status">
-          <h2>Save your recovery code</h2>
+          <h2>Verifying your Gmail…</h2>
+          <p className="hint">Please wait a moment while we confirm your email address.</p>
+        </div>
+      ) : pendingEmail ? (
+        <div className="auth-card" role="status">
+          <h2>Verify your Gmail</h2>
+          <p className="hint">{notice || `We sent a verification email to ${pendingEmail}.`}</p>
           <p className="hint">
-            {pendingUser
-              ? "Store this one-time code somewhere safe. You will need it if you ever forget your password. It will not be shown again."
-              : "Your password was updated and a new one-time recovery code was generated. Save it now before signing in."}
+            Open your Gmail inbox, find our email, and click the <strong>Verify</strong> button to
+            activate your account.
           </p>
-          <div className="cred-card">
-            <pre>{issuedCode}</pre>
-          </div>
+          {error && <p className="error" role="alert">{error}</p>}
           <div className="row">
             <button
               type="button"
               className="btn btn-ghost grow"
-              onClick={() => {
-                void copyText(issuedCode).then((ok) => {
-                  if (ok) {
-                    setCopiedCode(true);
-                    window.setTimeout(() => setCopiedCode(false), 1800);
-                  }
-                });
-              }}
+              disabled={busy}
+              onClick={() => void resendVerification()}
             >
-              {copiedCode ? "Copied" : "Copy code"}
+              Resend email
             </button>
             <button
               type="button"
               className="btn grow"
-              onClick={() => {
-                if (pendingUser) {
-                  void onAuthed(pendingUser, true);
-                } else {
-                  setIssuedCode(null);
-                  setMode("login");
-                  setNotice("Password updated. Sign in with your new password.");
-                }
-              }}
+              onClick={() => switchMode("login")}
             >
-              {pendingUser ? "I saved it — continue" : "Back to sign in"}
+              Back to sign in
             </button>
           </div>
         </div>
       ) : (
-        <form className="auth-card" onSubmit={submit}>
+        <form className="auth-card" onSubmit={(e) => void submit(e)}>
           <h2>
             {mode === "register"
               ? "Create the document manager account"
               : mode === "login"
                 ? "Document manager sign in"
-                : "Reset forgotten password"}
+                : mode === "forgot"
+                  ? "Reset password via Gmail"
+                  : "Set a new password"}
           </h2>
+
           {mode === "register" && (
             <label className="field">
               <span>Company or department</span>
-              <input value={businessName} onChange={(e) => setBusinessName(e.target.value)} maxLength={120} required autoFocus />
-            </label>
-          )}
-          <label className="field">
-            <span>Username</span>
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              required
-              autoComplete="username"
-              autoFocus={mode !== "register"}
-            />
-            {mode === "register" && (
-              <small className="hint">3 to 32 characters: letters, numbers, dots, dashes, underscores.</small>
-            )}
-          </label>
-          {mode === "reset" && (
-            <label className="field">
-              <span>Recovery code</span>
               <input
-                value={recoveryCode}
-                onChange={(e) => setRecoveryCode(e.target.value)}
+                value={businessName}
+                onChange={(e) => setBusinessName(e.target.value)}
+                maxLength={120}
                 required
-                placeholder="XXXX-XXXX-XXXX-XXXX"
-                autoComplete="off"
+                autoFocus
               />
             </label>
           )}
-          <label className="field">
-            <span>{mode === "reset" ? "New password" : "Password"}</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              minLength={mode === "login" ? 1 : 8}
-              required
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-            />
-            {mode !== "login" && <small className="hint">At least 8 characters.</small>}
-          </label>
-          {mode === "reset" && (
+
+          {mode !== "reset-token" && (
+            <label className="field">
+              <span>{mode === "login" ? "Gmail address (or username)" : "Gmail address"}</span>
+              <input
+                type={mode === "login" ? "text" : "email"}
+                value={emailOrUser}
+                onChange={(e) => setEmailOrUser(e.target.value)}
+                placeholder="you@gmail.com"
+                required
+                autoComplete="email"
+                autoFocus={mode !== "register"}
+              />
+              {mode === "register" && (
+                <small className="hint">We will send a verification link with a Verify button to this Gmail.</small>
+              )}
+            </label>
+          )}
+
+          {(mode === "login" || mode === "register" || mode === "reset-token") && (
+            <label className="field">
+              <span>{mode === "reset-token" ? "New password" : "Password"}</span>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                minLength={mode === "login" ? 1 : 8}
+                required
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+              />
+              {mode !== "login" && <small className="hint">At least 8 characters.</small>}
+            </label>
+          )}
+
+          {mode === "reset-token" && (
             <label className="field">
               <span>Confirm new password</span>
               <input
@@ -188,13 +237,32 @@ export default function AuthPage({ onAuthed }: Props) {
               />
             </label>
           )}
+
           {notice && <p className="hint" role="status">{notice}</p>}
           {error && <p className="error" role="alert">{error}</p>}
+          {mode === "login" && error?.toLowerCase().includes("verify your gmail") && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={() => void resendVerification()}
+            >
+              Resend verification email
+            </button>
+          )}
+
           <button className="btn" type="submit" disabled={busy}>
-            {mode === "register" ? "Create account" : mode === "login" ? "Sign in" : "Reset password"}
+            {mode === "register"
+              ? "Sign up with Gmail"
+              : mode === "login"
+                ? "Sign in"
+                : mode === "forgot"
+                  ? "Send reset link"
+                  : "Update password"}
           </button>
+
           {mode === "login" && (
-            <button type="button" className="link" onClick={() => switchMode("reset")}>
+            <button type="button" className="link" onClick={() => switchMode("forgot")}>
               Forgot password?
             </button>
           )}
