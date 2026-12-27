@@ -161,6 +161,7 @@ export const api = {
 };
 
 export interface ChatHandlers {
+  onStatus?: (message: string) => void;
   onSources: (sources: Source[]) => void;
   onToken: (token: string) => void;
   onFollowups?: (questions: string[]) => void;
@@ -168,6 +169,7 @@ export interface ChatHandlers {
 }
 
 type StreamEvent =
+  | { type: "status"; message: string }
   | { type: "sources"; sources: Source[] }
   | { type: "token"; content: string }
   | { type: "followups"; questions: string[] }
@@ -204,7 +206,8 @@ export async function streamChat(
   const dispatch = (line: string) => {
     if (!line.trim()) return;
     const event = JSON.parse(line) as StreamEvent;
-    if (event.type === "sources") handlers.onSources(event.sources);
+    if (event.type === "status") handlers.onStatus?.(event.message);
+    else if (event.type === "sources") handlers.onSources(event.sources);
     else if (event.type === "token") handlers.onToken(event.content);
     else if (event.type === "followups") handlers.onFollowups?.(event.questions);
     else if (event.type === "error") handlers.onError(event.message);

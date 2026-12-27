@@ -219,7 +219,7 @@ def _business_cache_fingerprint(business: BusinessOut) -> tuple:
 async def stream_rag(
     business: BusinessOut, message: str, history: list[HistoryMessage]
 ) -> AsyncIterator[dict[str, Any]]:
-    """Yields events: sources -> token* -> done."""
+    """Yields events: status* -> sources -> token* -> followups? -> done."""
     chat_history = _to_messages(history)
 
     question = message
@@ -251,12 +251,14 @@ async def stream_rag(
             return
 
     if chat_history and _needs_contextualization(message):
+        yield {"type": "status", "message": "Understanding your question…"}
         # Keep only the last 2 turns (4 messages) so query rewriting stays focused on the current topic.
         rewritten = await contextualize_chain.ainvoke(
             {"input": message, "chat_history": chat_history[-4:]}
         )
         question = rewritten.strip() or message
 
+    yield {"type": "status", "message": "Searching documents…"}
     #Embedding the question and the pgvector query are blocking calls, so run them off the event loop.
     docs = await asyncio.to_thread(search_chunks, business.id, question, business.top_k)
 
@@ -268,6 +270,7 @@ async def stream_rag(
         yield {"type": "done", "unanswered": True}
         return
 
+    yield {"type": "status", "message": "Generating answer…"}
     qa_chain = qa_prompt | get_llm(business.temperature) | StrOutputParser()
     language_rule = (
         f"Always reply in {business.language}."

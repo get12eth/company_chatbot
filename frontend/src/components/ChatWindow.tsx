@@ -64,6 +64,7 @@ export default function ChatWindow({
 }: Props) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statusText, setStatusText] = useState("Thinking…");
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editInput, setEditInput] = useState("");
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
@@ -287,6 +288,7 @@ export default function ChatWindow({
 
     const controller = new AbortController();
     abortRef.current = controller;
+    setStatusText("Thinking…");
     setBusy(true);
     let activeConversationId = conversationId;
     try {
@@ -299,6 +301,7 @@ export default function ChatWindow({
         text,
         history,
         {
+          onStatus: (message) => setStatusText(message),
           onSources: (sources) => patchLast((m) => ({ ...m, sources })),
           onToken: (token) => patchLast((m) => ({ ...m, content: m.content + token })),
           onFollowups: (followups) => patchLast((m) => ({ ...m, followups })),
@@ -314,6 +317,7 @@ export default function ChatWindow({
     } finally {
       abortRef.current = null;
       setBusy(false);
+      setStatusText("Thinking…");
       if (activeConversationId) onConversationActivity?.();
     }
   }
@@ -491,7 +495,7 @@ export default function ChatWindow({
                           <i />
                           <i />
                         </span>
-                        <span>Searching documents…</span>
+                        <span>{statusText}</span>
                       </div>
                     ) : (
                       <div className={`markdown-body${isStreaming ? " is-streaming" : ""}`}>
