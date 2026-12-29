@@ -786,7 +786,7 @@ export default function ChatWindow({
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".pdf,.txt,.md,.docx,.csv,.xlsx,.pptx"
+                  accept=".pdf,.txt,.md,.docx,.odt,.csv,.xlsx,.pptx"
                   style={{ display: "none" }}
                   onChange={(e) => void handleFileUpload(e.target.files)}
                 />

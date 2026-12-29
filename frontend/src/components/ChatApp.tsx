@@ -21,6 +21,7 @@ function ChatLogin({
   const [emailOrUser, setEmailOrUser] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [pendingEmail, setPendingEmail] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -127,14 +128,27 @@ function ChatLogin({
     }
   }
 
+  const botInitial = info.bot_name.slice(0, 1).toUpperCase();
+
+  const brandHeader = (
+    <div className="login-brand">
+      <div className="login-brand-mark" aria-hidden="true">{botInitial}</div>
+      <div className="login-brand-meta">
+        <h1>{info.bot_name}</h1>
+        <span className="login-brand-org">{info.name}</span>
+      </div>
+    </div>
+  );
+
   if (verifying) {
     return (
       <div className="login-page">
-        <div className="auth-card" role="status">
-          <h1>{info.bot_name}</h1>
-          <p className="hint">{info.name}</p>
-          <h2>Verifying your Gmail…</h2>
-          <p className="hint">Please wait a moment while we confirm your email address.</p>
+        <div className="auth-card auth-card-glass" role="status">
+          {brandHeader}
+          <div className="auth-card-head">
+            <h2>Verifying your Gmail…</h2>
+            <p className="auth-subtitle">Please wait a moment while we confirm your email address.</p>
+          </div>
         </div>
       </div>
     );
@@ -143,11 +157,18 @@ function ChatLogin({
   if (pendingEmail) {
     return (
       <div className="login-page">
-        <div className="auth-card" role="status">
-          <h1>{info.bot_name}</h1>
-          <p className="hint">{info.name}</p>
-          <h2>Verify your Gmail</h2>
-          <p className="hint">{notice || `We sent a verification email to ${pendingEmail}.`}</p>
+        <div className="auth-card auth-card-glass" role="status">
+          {brandHeader}
+          <div className="auth-status-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <rect x="3" y="5" width="18" height="14" rx="2.5" />
+              <path d="m4 7 8 6 8-6" />
+            </svg>
+          </div>
+          <div className="auth-card-head">
+            <h2>Check your Gmail inbox</h2>
+            <p className="auth-subtitle">{notice || `We sent a verification email to ${pendingEmail}.`}</p>
+          </div>
           <p className="hint">
             Open your Gmail inbox and click the <strong>Verify</strong> button to activate your account.
           </p>
@@ -159,7 +180,7 @@ function ChatLogin({
               disabled={busy}
               onClick={() => void resendVerification()}
             >
-              Resend email
+              {busy ? "Sending…" : "Resend email"}
             </button>
             <button
               type="button"
@@ -176,22 +197,56 @@ function ChatLogin({
 
   return (
     <div className="login-page">
-      <form className="auth-card" onSubmit={(e) => void submit(e)}>
-        <h1>{info.bot_name}</h1>
-        <p className="hint">{info.name}</p>
-        <h2>
-          {mode === "login"
-            ? "Sign in to chat"
-            : mode === "register"
-              ? "Sign up with Gmail"
-              : mode === "forgot"
-                ? "Reset password via Gmail"
-                : "Set a new password"}
-        </h2>
+      <form className="auth-card auth-card-glass" onSubmit={(e) => void submit(e)}>
+        {brandHeader}
+
+        {(mode === "login" || mode === "register") && (
+          <div className="auth-tabs" role="tablist" aria-label="Account mode">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "login"}
+              className={`auth-tab${mode === "login" ? " is-active" : ""}`}
+              onClick={() => switchMode("login")}
+            >
+              Sign in
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "register"}
+              className={`auth-tab${mode === "register" ? " is-active" : ""}`}
+              onClick={() => switchMode("register")}
+            >
+              Create account
+            </button>
+          </div>
+        )}
+
+        <div className="auth-card-head">
+          <h2>
+            {mode === "login"
+              ? "Sign in to chat"
+              : mode === "register"
+                ? "Create your account"
+                : mode === "forgot"
+                  ? "Reset your password"
+                  : "Set a new password"}
+          </h2>
+          <p className="auth-subtitle">
+            {mode === "login"
+              ? `Ask questions and get cited answers from ${info.name}'s documents.`
+              : mode === "register"
+                ? "Sign up with your Gmail address to start chatting."
+                : mode === "forgot"
+                  ? "Enter your Gmail address and we'll send a reset link."
+                  : "Choose a strong new password for your account."}
+          </p>
+        </div>
 
         {mode !== "reset-token" && (
           <label className="field">
-            <span>{mode === "login" ? "Gmail address (or username)" : "Gmail address"}</span>
+            <span>{mode === "login" ? "Gmail address or username" : "Gmail address"}</span>
             <input
               type={mode === "login" ? "text" : "email"}
               value={emailOrUser}
@@ -209,16 +264,43 @@ function ChatLogin({
 
         {(mode === "login" || mode === "register" || mode === "reset-token") && (
           <label className="field">
-            <span>{mode === "reset-token" ? "New password" : "Password"}</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              minLength={mode === "login" ? 1 : 8}
-              autoComplete={mode === "login" ? "current-password" : "new-password"}
-            />
-            {mode !== "login" && <small className="hint">At least 8 characters.</small>}
+            <div className="field-label-row">
+              <span>{mode === "reset-token" ? "New password" : "Password"}</span>
+              {mode === "login" && (
+                <button type="button" className="link link-subtle" onClick={() => switchMode("forgot")}>
+                  Forgot password?
+                </button>
+              )}
+            </div>
+            <div className="password-wrap">
+              <input
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === "login" ? "Enter your password" : "At least 8 characters"}
+                required
+                minLength={mode === "login" ? 1 : 8}
+                autoComplete={mode === "login" ? "current-password" : "new-password"}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+              >
+                {showPassword ? (
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M3 3l14 14M8.5 8.6a2.3 2.3 0 0 0 2.9 2.9M5.2 6.5C3.5 7.7 2.4 9.5 2.4 10c0 .7 3.1 5 7.6 5 1.4 0 2.7-.4 3.8-1M8.2 5.2c.6-.1 1.2-.2 1.8-.2 4.5 0 7.6 4.3 7.6 5 0 .4-.8 1.8-2.2 3" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M2.4 10c0-.7 3.1-5 7.6-5s7.6 4.3 7.6 5-3.1 5-7.6 5-7.6-4.3-7.6-5Z" />
+                    <circle cx="10" cy="10" r="2.3" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            {mode !== "login" && <small className="hint">Minimum 8 characters.</small>}
           </label>
         )}
 
@@ -226,9 +308,10 @@ function ChatLogin({
           <label className="field">
             <span>Confirm new password</span>
             <input
-              type="password"
+              type={showPassword ? "text" : "password"}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Re-enter your new password"
               required
               minLength={8}
               autoComplete="new-password"
@@ -236,7 +319,7 @@ function ChatLogin({
           </label>
         )}
 
-        {notice && <p className="hint" role="status">{notice}</p>}
+        {notice && <p className="auth-notice" role="status">{notice}</p>}
         {error && <p className="error" role="alert">{error}</p>}
         {mode === "login" && error?.toLowerCase().includes("verify your gmail") && (
           <button
@@ -249,28 +332,29 @@ function ChatLogin({
           </button>
         )}
 
-        <button className="btn" type="submit" disabled={busy}>
-          {mode === "login"
-            ? "Sign in"
-            : mode === "register"
-              ? "Sign up with Gmail"
-              : mode === "forgot"
-                ? "Send reset link"
-                : "Update password"}
+        <button className="btn auth-submit" type="submit" disabled={busy}>
+          {busy
+            ? mode === "login"
+              ? "Signing in…"
+              : mode === "register"
+                ? "Creating account…"
+                : mode === "forgot"
+                  ? "Sending reset link…"
+                  : "Updating password…"
+            : mode === "login"
+              ? "Sign in"
+              : mode === "register"
+                ? "Sign up with Gmail"
+                : mode === "forgot"
+                  ? "Send reset link"
+                  : "Update password"}
         </button>
 
-        {mode === "login" && (
-          <button type="button" className="link" onClick={() => switchMode("forgot")}>
-            Forgot password?
+        {(mode === "forgot" || mode === "reset-token") && (
+          <button type="button" className="link auth-center-link" onClick={() => switchMode("login")}>
+            ← Back to sign in
           </button>
         )}
-        <button
-          type="button"
-          className="link"
-          onClick={() => switchMode(mode === "login" ? "register" : "login")}
-        >
-          {mode === "login" ? "No account yet? Create one" : "Back to sign in"}
-        </button>
       </form>
     </div>
   );

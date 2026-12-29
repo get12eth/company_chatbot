@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type DragEvent, type FormEvent } from
 import { api } from "../api";
 import type { DocInfo } from "../types";
 
-const ACCEPT = ".pdf,.txt,.md,.docx,.csv,.xlsx,.pptx";
+const ACCEPT = ".pdf,.txt,.md,.docx,.odt,.csv,.xlsx,.pptx";
 
 export default function DocumentsPanel() {
   const [docs, setDocs] = useState<DocInfo[]>([]);

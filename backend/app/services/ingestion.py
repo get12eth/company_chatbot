@@ -21,7 +21,7 @@ from app.services.vectorstore import check_dimension
 
 log = logging.getLogger("uvicorn.error")
 
-SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx", ".csv", ".xlsx", ".pptx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx", ".odt", ".csv", ".xlsx", ".pptx"}
 BATCH_SIZE = 32
 _MD_HEADERS = [("#", "h1"), ("##", "h2"), ("###", "h3"), ("####", "h4")]
 
@@ -180,17 +180,39 @@ def ingest_url(business_id: str, url: str, doc_id: str) -> DocumentInfo:
     import httpx
 
     clean_url = _validate_public_url(url)
-    with httpx.Client(
-        follow_redirects=True,
-        timeout=20.0,
-        headers={"User-Agent": "BusinessChatbot/1.0 (+document-indexer)"},
-    ) as client:
-        res = client.get(clean_url)
-        res.raise_for_status()
-        content_type = res.headers.get("content-type", "").lower()
-        if "text/html" not in content_type and "text/plain" not in content_type:
-            raise ValueError(f"Unsupported URL content type: {content_type or 'unknown'}")
-        raw_text = res.text
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5",
+        "Accept-Language": "en-US,en;q=0.9",
+        "Upgrade-Insecure-Requests": "1",
+    }
+    try:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=20.0,
+            headers=headers,
+        ) as client:
+            res = client.get(clean_url)
+            res.raise_for_status()
+            content_type = res.headers.get("content-type", "").lower()
+            if "text/html" not in content_type and "text/plain" not in content_type:
+                raise ValueError(f"Unsupported URL content type: {content_type or 'unknown'}")
+            raw_text = res.text
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        if code in (401, 403, 429):
+            raise ValueError(
+                f"This website blocked automated fetching (HTTP {code}). "
+                "Open the page in your browser, save it as a PDF (Ctrl+P -> Save as PDF), and upload it instead."
+            ) from exc
+        if code == 404:
+            raise ValueError("That webpage was not found (HTTP 404). Check the URL and try again.") from exc
+        raise ValueError(f"Could not fetch that webpage (HTTP {code}).") from exc
+    except httpx.RequestError as exc:
+        raise ValueError(f"Could not reach that webpage: {exc}") from exc
 
     if "text/plain" in content_type:
         title, markdown = "", raw_text.strip()
@@ -281,12 +303,34 @@ def _load_pdf(path: Path) -> list[Document]:
         return []
 
 
+def _load_odt(path: Path) -> list[Document]:
+    """Extract readable text from an OpenDocument Text (.odt) archive."""
+    import zipfile
+    import xml.etree.ElementTree as ET
+
+    with zipfile.ZipFile(path) as zf:
+        xml_bytes = zf.read("content.xml")
+
+    root = ET.fromstring(xml_bytes)
+    blocks: list[str] = []
+    for elem in root.iter():
+        tag = elem.tag.split("}")[-1]
+        if tag in ("h", "p"):
+            text = " ".join("".join(elem.itertext()).split())
+            if text:
+                blocks.append(text)
+    content = "\n\n".join(blocks).strip()
+    return [Document(page_content=content, metadata={"source": str(path)})] if content else []
+
+
 def _load(path: Path) -> list[Document]:
     ext = path.suffix.lower()
     if ext == ".pdf":
         return _load_pdf(path)
     if ext == ".docx":
         return Docx2txtLoader(str(path)).load()
+    if ext == ".odt":
+        return _load_odt(path)
     if ext == ".csv":
         return _load_csv(path)
     if ext == ".xlsx":
