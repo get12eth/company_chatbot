@@ -93,10 +93,10 @@ followup_prompt = ChatPromptTemplate.from_messages(
     [
         (
             "system",
-            "Suggest 3 short, specific follow-up questions a user might naturally ask next "
-            "based on the user's question and the assistant's answer. "
+            "Suggest 3 short, specific follow-up questions (each under 12 words) a user might "
+            "naturally ask next based on the user's question and the assistant's answer. "
             "{language_rule} "
-            "Return ONLY the 3 questions, one per line, with no numbering, bullets, or extra text.",
+            "Return ONLY the 3 complete questions, one per line, with no numbering, bullets, or extra text.",
         ),
         ("human", "Question: {question}\n\nAnswer: {answer}"),
     ]
@@ -144,7 +144,9 @@ def _parse_followups(raw: str) -> list[str]:
     for line in raw.splitlines():
         cleaned = re.sub(r"^\s*(?:[-*•]+|\d+[.)])\s*", "", line).strip().strip("\"'")
         if len(cleaned) >= 8 and cleaned not in questions:
-            questions.append(cleaned[:140])
+            if len(cleaned) > 240:
+                cleaned = cleaned[:240].rsplit(" ", 1)[0].rstrip(",;:") + "?"
+            questions.append(cleaned)
         if len(questions) == 3:
             break
     return questions

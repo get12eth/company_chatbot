@@ -13,6 +13,25 @@ function isAudioRecordingSupported(): boolean {
   );
 }
 
+/** Extract the first http(s) URL from a source label like "Title (https://...)". */
+function extractSourceUrl(label: string): string | null {
+  const match = label.match(/https?:\/\/[^\s)<>"]+/);
+  if (!match) return null;
+  return match[0].replace(/[.,;:!?]+$/, "");
+}
+
+/** Turn bare http(s) URLs in markdown into clickable links without touching existing markdown links. */
+function linkifyMarkdownUrls(text: string): string {
+  return text.replace(
+    /(?<!\]\()(?<!<)(https?:\/\/[^\s)<>"]+)/g,
+    (raw) => {
+      const clean = raw.replace(/[.,;:!?]+$/, "");
+      const trail = raw.slice(clean.length);
+      return `[${clean}](${clean})${trail}`;
+    },
+  );
+}
+
 interface Props {
   branding: Branding;
   /** Managers see setup hints in errors; chat users get a plain message. */
@@ -502,9 +521,14 @@ export default function ChatWindow({
                         <ReactMarkdown
                           components={{
                             pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+                            a: ({ href, children }) => (
+                              <a href={href} target="_blank" rel="noopener noreferrer">
+                                {children}
+                              </a>
+                            ),
                           }}
                         >
-                          {m.content}
+                          {linkifyMarkdownUrls(m.content)}
                         </ReactMarkdown>
                       </div>
                     )}
@@ -520,25 +544,40 @@ export default function ChatWindow({
                           </span>
                         </summary>
                         <div className="source-cards">
-                          {m.sources.map((s, j) => (
-                            <button
-                              type="button"
-                              className="source-card"
-                              key={j}
-                              onClick={() => {
-                                setCopiedSource(false);
-                                setPreviewSource(s);
-                              }}
-                              title={`Preview ${s.filename}${s.page != null ? `, page ${s.page}` : ""}`}
-                            >
-                              <div className="source-card-head">
-                                <span className="source-index">{j + 1}</span>
-                                <span className="source-file">{s.filename}</span>
-                                {s.page != null && <span className="source-page">p. {s.page}</span>}
-                              </div>
-                              <p className="source-snippet">{s.snippet}</p>
-                            </button>
-                          ))}
+                          {m.sources.map((s, j) => {
+                            const sourceUrl = extractSourceUrl(s.filename);
+                            return (
+                              <button
+                                type="button"
+                                className="source-card"
+                                key={j}
+                                onClick={() => {
+                                  setCopiedSource(false);
+                                  setPreviewSource(s);
+                                }}
+                                title={`Preview ${s.filename}${s.page != null ? `, page ${s.page}` : ""}`}
+                              >
+                                <div className="source-card-head">
+                                  <span className="source-index">{j + 1}</span>
+                                  <span className="source-file">{s.filename}</span>
+                                  {sourceUrl && (
+                                    <a
+                                      href={sourceUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="source-page"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={`Open ${sourceUrl}`}
+                                    >
+                                      Open ↗
+                                    </a>
+                                  )}
+                                  {s.page != null && <span className="source-page">p. {s.page}</span>}
+                                </div>
+                                <p className="source-snippet">{s.snippet}</p>
+                              </button>
+                            );
+                          })}
                         </div>
                       </details>
                     )}
@@ -946,6 +985,16 @@ export default function ChatWindow({
               </div>
             </div>
             <div className="source-drawer-foot">
+              {extractSourceUrl(previewSource.filename) && (
+                <a
+                  href={extractSourceUrl(previewSource.filename)!}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-ghost"
+                >
+                  Open URL ↗
+                </a>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost"
