@@ -77,6 +77,7 @@ export default function ConversationChat({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(loadSidebarWidth);
+  const layoutRef = useRef<HTMLDivElement>(null);
   const [isResizing, setIsResizing] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [chatBusy, setChatBusy] = useState(false);
@@ -113,7 +114,8 @@ export default function ConversationChat({
   useEffect(() => {
     if (!isResizing) return;
     const onMove = (e: MouseEvent) => {
-      const next = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX));
+      const offsetLeft = layoutRef.current?.getBoundingClientRect().left ?? 0;
+      const next = Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, e.clientX - offsetLeft));
       setSidebarWidth(next);
     };
     const onUp = () => {
@@ -454,6 +456,7 @@ export default function ConversationChat({
 
   return (
     <div
+      ref={layoutRef}
       className={`chat-layout${historyOpen ? " history-open" : ""}${sidebarCollapsed ? " sidebar-collapsed" : ""}${isResizing ? " is-resizing" : ""}`}
       style={{ ["--sidebar-width" as string]: `${sidebarWidth}px` }}
     >
