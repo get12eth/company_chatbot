@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-DEFAULT_JWT_SECRET = "ELKmMyLozJ6GaysZHWlsVoQhCGGfDA3zWXEF0SJARvtfmLwfqMkVUcfysDD6DQ7X"
+DEFAULT_JWT_SECRET = "dev-only-change-me-in-env"
 
 
 class Settings(BaseSettings):
