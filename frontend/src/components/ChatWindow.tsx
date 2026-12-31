@@ -434,6 +434,11 @@ export default function ChatWindow({
           const isLast = i === messages.length - 1;
           const isStreaming = busy && isLast && m.role === "assistant";
           const previousMessage = messages[i - 1];
+          const nextMessage = messages[i + 1];
+          const isInterrupted =
+            m.role === "user" &&
+            !busy &&
+            (!nextMessage || nextMessage.role !== "assistant" || !nextMessage.content.trim() || Boolean(nextMessage.error));
           return (
             <article key={i} className={`msg msg-${m.role}${m.error ? " is-error" : ""}`}>
               {m.role === "user" ? (
@@ -496,6 +501,20 @@ export default function ChatWindow({
                             </>
                           )}
                         </button>
+                        {isInterrupted && (
+                          <button
+                            className="message-action"
+                            onClick={() => void send(m.content, i)}
+                            disabled={busy}
+                            aria-label={`Retry question: ${m.content}`}
+                            title="Retry question"
+                          >
+                            <svg viewBox="0 0 16 16" aria-hidden="true">
+                              <path d="M2.5 8a5.5 5.5 0 1 1 1.4 3.7M2.5 12V8.5H6" />
+                            </svg>
+                            <span>Retry</span>
+                          </button>
+                        )}
                       </div>
                     </>
                   )}
